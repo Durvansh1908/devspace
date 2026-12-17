@@ -1,94 +1,126 @@
-// server/src/routes/ai.ts
-import { Router, Request, Response } from "express";
+import { Router, Response } from "express";
 import Anthropic from "@anthropic-ai/sdk";
+import { authenticateToken, AuthRequest } from "../middleware/auth";
 
 const router = Router();
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
-router.post("/analyze", async (req: Request, res: Response) => {
+function getText(response: { content: Array<{ type: string; text?: string }> }): string {
+  return response.content.find((part) => part.type === "text")?.text ?? "";
+}
+
+router.post("/analyze", authenticateToken, async (req: AuthRequest, res: Response) => {
   const { code, domain, type, message, history } = req.body;
+  if (!code && !message) return res.status(400).json({ error: "code or message required" });
+  if (typeof code === "string" && code.length > 50_000)
+    return res.status(413).json({ error: "Code context is too large (maximum 50,000 characters)" });
 
-  if (!code && !message) {
-    return res.status(400).json({ error: "code or message required" });
+  const key = process.env.OPENROUTER_API_KEY || process.env.ANTHROPIC_API_KEY;
+  const ollamaUrl = (process.env.OLLAMA_URL || "http://localhost:11434").replace(/\/+$/, "");
+  const ollamaModel = process.env.OLLAMA_MODEL || "qwen2.5-coder:7b";
+  const useOllama = Boolean(process.env.OLLAMA_MODEL) || !key;
+
+  const useOpenRouter = !useOllama && (Boolean(process.env.OPENROUTER_API_KEY) || Boolean(key?.startsWith("sk-or-")));
+  const model = useOllama
+    ? ollamaModel
+    : useOpenRouter
+      ? process.env.OPENROUTER_MODEL || "anthropic/claude-sonnet-4.5"
+      : process.env.ANTHROPIC_MODEL || "claude-sonnet-4-5";
+
+  let system = `You are an expert ${typeof domain === "string" ? domain : "software"} developer assistant inside DevSpace IDE. Be concise, specific, and actionable.`;
+  let userPrompt = "";
+  let messages: Array<{ role: "user" | "assistant"; content: string }> = [];
+
+  if (type === "chat") {
+    const priorMessages = Array.isArray(history)
+      ? history.slice(-6).filter((item: unknown): item is { role: string; text: string } =>
+        !!item && typeof item === "object" && typeof (item as { text?: unknown }).text === "string")
+        .map((item: { role: string; text: string }) => ({
+          role: item.role === "ai" ? "assistant" as const : "user" as const,
+          content: item.text.slice(0, 4000),
+        }))
+      : [];
+    messages = [
+      ...priorMessages,
+      { role: "user", content: `Current code context:\n\`\`\`\n${String(code ?? "").slice(0, 12000)}\n\`\`\`\n\nUser: ${String(message ?? "").slice(0, 4000)}` },
+    ];
+  } else if (type === "cross-domain") {
+    const sources = code && typeof code === "object" && !Array.isArray(code)
+      ? Object.entries(code as Record<string, unknown>)
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string")
+        .map(([name, source]) => `## ${name}\n\`\`\`\n${source.slice(0, 12000)}\n\`\`\``)
+        .join("\n\n")
+      : `## ${String(domain ?? "Current domain")}\n\`\`\`\n${String(code ?? "").slice(0, 12000)}\n\`\`\``;
+    userPrompt = `Review these DevSpace project domains:\n\n${sources}\n\nExplain integration mismatches, API-contract problems, and actionable improvements.`;
+  } else {
+    userPrompt = `Analyze this ${String(domain ?? "software")} code:\n\`\`\`\n${String(code).slice(0, 12000)}\n\`\`\`\n\nGive a quick status, specific issues with line references, and if needed complete fixed code in a code block.`;
   }
 
   try {
-    let prompt = "";
-
-    if (type === "analyze") {
-      prompt = `You are an expert ${domain} developer inside DevSpace IDE. Analyze this code:
-
-\`\`\`
-${code}
-\`\`\`
-
-Give a structured response with:
-1. **Status**: Quick verdict (✅ Clean / ⚠️ Has Issues / ❌ Critical Errors)
-2. **Issues**: List any bugs, errors, or improvements (be specific with line references)
-3. **Fix**: If issues exist, provide the complete fixed code in a code block
-
-Keep it concise and developer-friendly.`;
-    } else if (type === "chat") {
-      const contextHistory = (history || []).map((m: { role: string; text: string }) => ({
-        role: m.role === "ai" ? "assistant" : "user",
-        content: m.text,
-      }));
-
-      const messages = [
-        ...contextHistory,
-        {
-          role: "user" as const,
-          content: `Current code context:\n\`\`\`\n${code?.slice(0, 800) ?? ""}${(code?.length ?? 0) > 800 ? "\n... (truncated)" : ""}\n\`\`\`\n\nUser: ${message}`,
+    let text: string;
+    if (useOllama) {
+      const response = await fetch(`${ollamaUrl}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          messages: [
+            { role: "system", content: system },
+            ...(type === "chat" ? messages : [{ role: "user" as const, content: userPrompt }]),
+          ],
+        }),
+      });
+      if (!response.ok) {
+        return res.status(503).json({
+          error: `Local Ollama model (${model}) is not reachable at ${ollamaUrl}. Start Ollama or set OPENROUTER_API_KEY / ANTHROPIC_API_KEY.`,
+        });
+      }
+      const result = await response.json() as { message?: { content?: string } };
+      text = result.message?.content ?? "";
+    } else if (useOpenRouter) {
+      const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": process.env.APP_URL || "https://devspace.app",
+          "X-Title": "DevSpace",
         },
-      ];
-
+        body: JSON.stringify({
+          model,
+          max_tokens: 1500,
+          messages: [
+            { role: "system", content: system },
+            ...(type === "chat" ? messages : [{ role: "user" as const, content: userPrompt }]),
+          ],
+        }),
+      });
+      if (!response.ok) {
+        console.error("OpenRouter request failed:", response.status, await response.text());
+        return res.status(502).json({ error: "AI provider request failed. Check the configured key, model, and provider credits." });
+      }
+      const result = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+      text = result.choices?.[0]?.message?.content ?? "";
+    } else {
+      const anthropic = new Anthropic({ apiKey: key });
       const response = await anthropic.messages.create({
-        model: "claude-sonnet-4-5",
+        model,
         max_tokens: 1500,
-        system: `You are an expert ${domain} developer assistant inside DevSpace IDE. Answer concisely and helpfully. If providing code, wrap it in triple backticks with the language.`,
-        messages,
+        system,
+        messages: type === "chat" ? messages : [{ role: "user", content: userPrompt }],
       });
-
-      const text = response.content[0].type === "text" ? response.content[0].text : "";
-      const fixMatch = text.match(/```[\w]*\n([\s\S]+?)```/);
-      const fixedCode = fixMatch?.[1]?.trim();
-
-      return res.json({
-        text: text.replace(/```[\w]*\n[\s\S]+?```/g, "[Code snippet below ↓]"),
-        fixedCode,
-      });
-    } else if (type === "cross-domain") {
-      prompt = `You are a senior full-stack architect reviewing code across multiple domains in DevSpace IDE.
-
-${Object.entries(code as Record<string, string>)
-  .map(([domain, src]) => `## ${domain}\n\`\`\`\n${src}\n\`\`\``)
-  .join("\n\n")}
-
-Analyze how these domains work together:
-1. **Integration Issues**: Mismatches between frontend/backend/database
-2. **API Contract**: Are the endpoints, types, and data shapes consistent?
-3. **Improvements**: What would make them work better together?
-
-Be specific and actionable.`;
+      text = getText(response);
     }
 
-    const response = await anthropic.messages.create({
-      model: "claude-sonnet-4-5",
-      max_tokens: 1500,
-      messages: [{ role: "user", content: prompt }],
-    });
-
-    const text = response.content[0].type === "text" ? response.content[0].text : "";
-    const fixMatch = text.match(/```[\w]*\n([\s\S]+?)```/);
+    const fixMatch = text.match(/```[\w-]*\n([\s\S]+?)```/);
     const fixedCode = fixMatch?.[1]?.trim();
-
     res.json({
-      text: text.replace(/```[\w]*\n[\s\S]+?```/g, "[Fixed code below ↓]"),
+      text: text.replace(/```[\w-]*\n[\s\S]+?```/g, "[Code snippet below ↓]"),
       fixedCode,
     });
-  } catch (err) {
-    console.error("AI error:", err);
-    res.status(500).json({ error: "AI request failed" });
+  } catch (error) {
+    console.error("AI request failed:", error);
+    res.status(502).json({ error: "AI request failed. Check the server logs and provider configuration." });
   }
 });
 

@@ -1,5 +1,6 @@
 // src/AIAssistant.tsx
 import { useState } from "react";
+import { api } from "./api/client";
 
 interface AIAssistantProps {
   code: string;
@@ -14,7 +15,8 @@ type Message = {
   fixedCode?: string;
 };
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:3001/api";
+const API_ORIGIN = (import.meta.env.VITE_API_URL || "http://localhost:3001").replace(/\/+$/, "").replace(/\/api$/, "");
+const API_BASE = `${API_ORIGIN}/api`;
 
 export default function AIAssistant({ code, domain, allDomainCode, onFixApplied }: AIAssistantProps) {
   const [open, setOpen] = useState(false);
@@ -26,15 +28,22 @@ export default function AIAssistant({ code, domain, allDomainCode, onFixApplied 
   const callAI = async (type: string, extra: Record<string, unknown> = {}) => {
     setLoading(true);
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      const token = api.getToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch(`${API_BASE}/ai/analyze`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ code, domain, type, ...extra }),
       });
-      if (!res.ok) throw new Error("Server error");
-      return await res.json();
-    } catch {
-      return { text: "Error connecting to AI. Make sure the server is running.", fixedCode: undefined };
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "AI request failed");
+      return data;
+    } catch (error) {
+      return {
+        text: error instanceof Error ? error.message : "Error connecting to AI. Make sure the server is running.",
+        fixedCode: undefined,
+      };
     } finally {
       setLoading(false);
     }
@@ -63,7 +72,7 @@ export default function AIAssistant({ code, domain, allDomainCode, onFixApplied 
 
     const data = await callAI("chat", {
       message: userMsg,
-      history: newMessages.slice(-6),
+      history: messages.slice(-6),
     });
     setMessages([...newMessages, { role: "ai", text: data.text, fixedCode: data.fixedCode }]);
   };

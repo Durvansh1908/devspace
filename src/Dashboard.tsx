@@ -1,28 +1,39 @@
-import { useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { LogoIcon, LogoFull } from "./Logo";
-import CodeEditor from "./CodeEditor";
 import ChillZone from "./components/ChillZone";
 import MeetingRoom from "./components/MeetingRoom";
+import { api } from "./api/client";
+
+const CodeEditor = lazy(() => import("./CodeEditor"));
 
 type Domain = "Frontend" | "Backend" | "Database" | "DevOps" | "UI/UX";
 type ActiveView = "home" | "projects" | "team" | "chill" | "settings";
 
 interface Member {
   id: string;
+  userId?: string;
   name: string;
-  domain: Domain | null;
+  email?: string;
+  domain: string | null;
+  role?: "owner" | "editor" | "viewer";
   online?: boolean;
 }
 
 interface Project {
   id: string;
   name: string;
-  description: string;
+  description?: string;
   members: Member[];
   createdAt: string;
+  ownerId: string;
 }
 
-export default function Dashboard({ userName, userId }: { userName?: string; userId?: string }) {
+export default function Dashboard({ userName, userId, userEmail, onLogout }: {
+  userName?: string;
+  userId?: string;
+  userEmail?: string;
+  onLogout: () => void;
+}) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [creating, setCreating] = useState(false);
   const [activeProject, setActiveProject] = useState<Project | null>(null);
@@ -30,10 +41,61 @@ export default function Dashboard({ userName, userId }: { userName?: string; use
   const [editorDomain, setEditorDomain] = useState<string | null>(null);
   const [showMeeting, setShowMeeting] = useState(false);
   const [allDomainCode, setAllDomainCode] = useState<Record<string, string>>({});
+  const [pageError, setPageError] = useState("");
+  const [inviteLinks, setInviteLinks] = useState<Array<{ email: string; url: string; emailSent: boolean }>>([]);
+  const [copyMessage, setCopyMessage] = useState("");
 
-  const handleCodeChange = (domain: string, code: string) => {
-    setAllDomainCode((prev) => ({ ...prev, [domain]: code }));
+  useEffect(() => {
+    let cancelled = false;
+    const loadProjects = async () => {
+      try {
+        const fetched = await api.getProjects();
+        if (cancelled) return;
+        const normalized = fetched as Project[];
+        setProjects(normalized);
+        setActiveProject(normalized[0] ?? null);
+
+        const inviteToken = new URLSearchParams(window.location.search).get("invite");
+        if (inviteToken) {
+          const accepted = await api.acceptInvitation(inviteToken);
+          if (cancelled) return;
+          setProjects((current) => current.some((item) => item.id === accepted.id)
+            ? current.map((item) => item.id === accepted.id ? accepted : item)
+            : [accepted, ...current]);
+          setActiveProject(accepted);
+          const assignedDomain = accepted.members.find((member) => member.userId === userId)?.domain;
+          if (assignedDomain) {
+            setEditorDomain(assignedDomain);
+          }
+          setActiveView("home");
+          window.history.replaceState({}, "", window.location.pathname);
+        }
+      } catch (error) {
+        if (!cancelled) setPageError(error instanceof Error ? error.message : "Could not load projects");
+      }
+    };
+    void loadProjects();
+    return () => { cancelled = true; };
+  }, []);
+
+  const inviteMember = async (projectId: string, email: string, domain: string) => {
+    const result = await api.inviteToProject(projectId, email, domain || undefined);
+    setInviteLinks((current) => [
+      ...current.filter((invite) => invite.email !== email),
+      { email, url: result.inviteUrl, emailSent: result.emailSent },
+    ]);
+    setPageError(result.message);
   };
+
+  const availableDomains = activeProject
+    ? activeProject.ownerId === userId
+      ? DOMAINS
+      : [activeProject.members.find((member) => member.userId === userId)?.domain].filter((domain): domain is string => !!domain)
+    : ["Frontend", "Backend"];
+
+  const handleCodeChange = useCallback((domain: string, code: string) => {
+    setAllDomainCode((prev) => ({ ...prev, [domain]: code }));
+  }, []);
 
   // Meeting room
   if (showMeeting && activeProject) {
@@ -49,15 +111,17 @@ export default function Dashboard({ userName, userId }: { userName?: string; use
   // Code editor
   if (editorDomain) {
     return (
-      <CodeEditor
-        domain={editorDomain}
-        memberName={userName ?? "Developer"}
-        projectId={activeProject?.id}
-        userId={userId}
-        allDomainCode={allDomainCode}
-        onCodeChange={handleCodeChange}
-        onBack={() => setEditorDomain(null)}
-      />
+      <Suspense fallback={<div className="spline-loading">Loading editor...</div>}>
+        <CodeEditor
+          domain={editorDomain}
+          memberName={userName ?? "Developer"}
+          projectId={activeProject?.id}
+          userId={userId}
+          allDomainCode={allDomainCode}
+          onCodeChange={handleCodeChange}
+          onBack={() => setEditorDomain(null)}
+        />
+      </Suspense>
     );
   }
 
@@ -93,17 +157,11 @@ export default function Dashboard({ userName, userId }: { userName?: string; use
           </div>
           <div className="channel-section">
             <p className="channel-label">DOMAINS</p>
-            {activeProject
-              ? [...new Set(activeProject.members.filter(m => m.domain).map(m => m.domain))].map((d) => (
-                <button key={d} className="channel-item domain-channel" onClick={() => setEditorDomain(d ?? "Frontend")}>
-                  <span className={`domain-dot ${d?.toLowerCase().replace("/", "")}`} />{d}
-                </button>
-              ))
-              : <>
-                <button className="channel-item domain-channel" onClick={() => setEditorDomain("Frontend")}><span className="domain-dot frontend" />Frontend</button>
-                <button className="channel-item domain-channel" onClick={() => setEditorDomain("Backend")}><span className="domain-dot backend" />Backend</button>
-              </>
-            }
+            {availableDomains.map((domain) => (
+              <button key={domain} className="channel-item domain-channel" onClick={() => setEditorDomain(domain)}>
+                <span className={`domain-dot ${domain.toLowerCase().replace("/", "")}`} />{domain}
+              </button>
+            ))}
           </div>
           <div className="channel-section">
             <p className="channel-label">SOCIAL</p>
@@ -117,9 +175,13 @@ export default function Dashboard({ userName, userId }: { userName?: string; use
           <div className="user-avatar-sm">{userName?.[0] ?? "D"}</div>
           <div className="channel-user-info">
             <span>{userName ?? "Developer"}</span>
+            {userEmail && <span className="user-status">{userEmail}</span>}
             <span className="user-status">● Active</span>
           </div>
           <button className="settings-btn" onClick={() => setActiveView("settings")}>⚙️</button>
+          <button className="logout-btn" onClick={onLogout} title="Log out" aria-label="Log out">
+            <span aria-hidden="true">↪</span> Log out
+          </button>
         </div>
       </aside>
 
@@ -127,12 +189,48 @@ export default function Dashboard({ userName, userId }: { userName?: string; use
         {creating && (
           <CreateProject
             onClose={() => setCreating(false)}
-            onCreate={(project) => {
-              setProjects([...projects, project]);
+            onCreate={async (name, description, invites) => {
+              const created = await api.createProject(name, description);
+              const project = created as Project;
+              setProjects((current) => [project, ...current]);
               setCreating(false);
               setActiveProject(project);
+              for (const invite of invites) {
+                try {
+                  await inviteMember(project.id, invite.email, invite.domain);
+                } catch (error) {
+                  setPageError(error instanceof Error ? error.message : "Project created, but an invitation failed");
+                }
+              }
             }}
           />
+        )}
+        {pageError && (
+          <div className="dashboard-notice" role="status">
+            {pageError}
+            <button onClick={() => setPageError("")} aria-label="Dismiss">✕</button>
+            {inviteLinks.map((invite) => (
+              <div className="dashboard-invite-link" key={invite.email}>
+                <label htmlFor={`invite-link-${invite.email}`}>Invite link for {invite.email}</label>
+                <div>
+                  <input id={`invite-link-${invite.email}`} readOnly value={invite.url} onFocus={(event) => event.currentTarget.select()} />
+                  <button
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(invite.url);
+                        setCopyMessage(`Copied invite link for ${invite.email}`);
+                      } catch {
+                        setCopyMessage("Select and copy the invitation link above.");
+                      }
+                    }}
+                  >
+                    Copy link
+                  </button>
+                </div>
+              </div>
+            ))}
+            {copyMessage && <p>{copyMessage}</p>}
+          </div>
         )}
         {!creating && activeView === "home" && (
           <HomeView
@@ -150,9 +248,18 @@ export default function Dashboard({ userName, userId }: { userName?: string; use
             onSelectProject={(p) => { setActiveProject(p); setActiveView("home"); }}
           />
         )}
-        {!creating && activeView === "team" && <TeamView members={activeProject?.members ?? []} />}
+        {!creating && activeView === "team" && (
+          <TeamView
+            members={activeProject?.members ?? []}
+            canInvite={!!activeProject && activeProject.ownerId === userId}
+            onInvite={async (email, domain) => {
+              if (!activeProject) return;
+              await inviteMember(activeProject.id, email, domain);
+            }}
+          />
+        )}
         {!creating && activeView === "chill" && <ChillZone />}
-        {!creating && activeView === "settings" && <SettingsView />}
+        {!creating && activeView === "settings" && <SettingsView onLogout={onLogout} />}
       </main>
 
       <aside className="members-panel">
@@ -326,7 +433,30 @@ function ProjectsView({ projects, onCreateProject, onSelectProject }: {
   );
 }
 
-function TeamView({ members }: { members: Member[] }) {
+function TeamView({ members, canInvite, onInvite }: {
+  members: Member[];
+  canInvite: boolean;
+  onInvite: (email: string, domain: string) => Promise<void>;
+}) {
+  const [email, setEmail] = useState("");
+  const [domain, setDomain] = useState("Frontend");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+
+  const handleInvite = async () => {
+    if (!email.trim() || sending) return;
+    setSending(true);
+    setError("");
+    try {
+      await onInvite(email.trim(), domain);
+      setEmail("");
+    } catch (inviteError) {
+      setError(inviteError instanceof Error ? inviteError.message : "Could not send invitation");
+    } finally {
+      setSending(false);
+    }
+  };
+
   return (
     <div className="main-content">
       <div className="main-header">
@@ -335,6 +465,30 @@ function TeamView({ members }: { members: Member[] }) {
           <p>{members.length} member{members.length !== 1 ? "s" : ""}</p>
         </div>
       </div>
+      {canInvite && (
+        <section className="team-invite-form">
+          <h2>Invite a teammate</h2>
+          <p>Invites are restricted to the selected domain. If email delivery is configured, the teammate receives a join link; otherwise copy the generated link and share it yourself. They must sign in with the invited email.</p>
+          <div className="team-invite-controls">
+            <input
+              className="auth-input"
+              type="email"
+              placeholder="teammate@example.com"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              onKeyDown={(event) => event.key === "Enter" && void handleInvite()}
+            />
+            <select className="domain-select" value={domain} onChange={(event) => setDomain(event.target.value)}>
+              <option value="">Choose a domain</option>
+              {DOMAINS.map((item) => <option key={item} value={item}>{item}</option>)}
+            </select>
+            <button className="btn-primary" onClick={() => void handleInvite()} disabled={sending || !email.trim()}>
+              {sending ? "Sending..." : "Send invite"}
+            </button>
+          </div>
+          {error && <p role="alert" className="form-error">{error}</p>}
+        </section>
+      )}
       {members.length === 0 ? (
         <div className="empty-state">
           <span>👥</span>
@@ -356,7 +510,7 @@ function TeamView({ members }: { members: Member[] }) {
   );
 }
 
-function SettingsView() {
+function SettingsView({ onLogout }: { onLogout: () => void }) {
   return (
     <div className="main-content">
       <div className="main-header">
@@ -387,6 +541,13 @@ function SettingsView() {
           </div>
           <button className="btn-secondary">Customize</button>
         </div>
+        <div className="settings-item">
+          <div>
+            <strong>Sign out</strong>
+            <p>Return to the DevSpace welcome screen</p>
+          </div>
+          <button className="btn-secondary" onClick={onLogout}>Log out</button>
+        </div>
       </div>
     </div>
   );
@@ -396,36 +557,41 @@ const DOMAINS: Domain[] = ["Frontend", "Backend", "Database", "DevOps", "UI/UX"]
 
 function CreateProject({ onClose, onCreate }: {
   onClose: () => void;
-  onCreate: (p: Project) => void;
+  onCreate: (name: string, description: string, invites: Array<{ email: string; domain: string }>) => Promise<void>;
 }) {
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [members, setMembers] = useState<Member[]>([{ id: "1", name: "", domain: null }]);
+  const [invites, setInvites] = useState<Array<{ id: string; email: string; domain: string }>>([]);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState("");
 
-  const addMember = () => setMembers([...members, { id: Date.now().toString(), name: "", domain: null }]);
-  const updateMember = (id: string, field: keyof Member, value: string) => {
-    setMembers(members.map((m) => m.id === id ? { ...m, [field]: value } : m));
+  const addInvite = () => setInvites((current) => [...current, { id: crypto.randomUUID(), email: "", domain: "Frontend" }]);
+  const updateInvite = (id: string, field: "email" | "domain", value: string) => {
+    setInvites((current) => current.map((invite) => invite.id === id ? { ...invite, [field]: value } : invite));
   };
-  const handleCreate = () => {
-    onCreate({
-      id: Date.now().toString(),
-      name,
-      description,
-      members: members.filter((m) => m.name.trim()),
-      createdAt: new Date().toLocaleDateString(),
-    });
+  const handleCreate = async (includeInvites = true) => {
+    if (!name.trim() || working) return;
+    setWorking(true);
+    setError("");
+    try {
+      await onCreate(name.trim(), description.trim(), includeInvites ? invites.filter((invite) => invite.email.trim()) : []);
+    } catch (createError) {
+      setError(createError instanceof Error ? createError.message : "Could not create project");
+    } finally {
+      setWorking(false);
+    }
   };
 
   return (
     <div className="create-project-overlay">
       <div className="create-project-modal">
         <div className="modal-header">
-          <h2>{step === 1 ? "Name your project" : step === 2 ? "Add team members" : "Assign domains"}</h2>
+          <h2>{step === 1 ? "Name your project" : "Invite your team"}</h2>
           <button className="close-btn" onClick={onClose}>✕</button>
         </div>
         <div className="modal-steps">
-          {[1, 2, 3].map((s) => <div key={s} className={`modal-step-dot ${step >= s ? "active" : ""}`} />)}
+          {[1, 2].map((s) => <div key={s} className={`modal-step-dot ${step >= s ? "active" : ""}`} />)}
         </div>
         {step === 1 && (
           <div className="modal-body">
@@ -436,26 +602,28 @@ function CreateProject({ onClose, onCreate }: {
         )}
         {step === 2 && (
           <div className="modal-body">
-            {members.map((m, i) => (
-              <input key={m.id} className="auth-input" placeholder={`Member ${i + 1} name`} value={m.name} onChange={(e) => updateMember(m.id, "name", e.target.value)} />
-            ))}
-            <button className="btn-secondary" onClick={addMember}>+ Add Member</button>
-            <button className="btn-primary" onClick={() => setStep(3)}>Continue →</button>
-          </div>
-        )}
-        {step === 3 && (
-          <div className="modal-body">
-            {members.filter((m) => m.name.trim()).map((m) => (
-              <div key={m.id} className="domain-assign-row">
-                <span className="member-avatar">{m.name[0]}</span>
-                <span className="member-name">{m.name}</span>
-                <select className="domain-select" value={m.domain ?? ""} onChange={(e) => updateMember(m.id, "domain", e.target.value)}>
-                  <option value="">Assign domain</option>
+            <p>Each teammate is invited to one domain in this shared project. Email delivery needs a configured sender; otherwise you can copy and share the generated link.</p>
+            {invites.map((invite) => (
+              <div key={invite.id} className="domain-assign-row">
+                <input
+                  className="auth-input"
+                  type="email"
+                  placeholder="teammate@example.com"
+                  value={invite.email}
+                  onChange={(event) => updateInvite(invite.id, "email", event.target.value)}
+                />
+                <select className="domain-select" value={invite.domain} onChange={(event) => updateInvite(invite.id, "domain", event.target.value)}>
                   {DOMAINS.map((d) => <option key={d} value={d}>{d}</option>)}
                 </select>
+                <button className="btn-secondary" onClick={() => setInvites((current) => current.filter((item) => item.id !== invite.id))} aria-label="Remove invite">×</button>
               </div>
             ))}
-            <button className="btn-primary" onClick={handleCreate}>🚀 Launch Project</button>
+            <button className="btn-secondary" onClick={addInvite}>+ Add email</button>
+            {error && <p role="alert" className="form-error">{error}</p>}
+            <button className="btn-primary" onClick={() => void handleCreate()} disabled={working}>
+              {working ? "Creating project..." : "🚀 Create project and send invites"}
+            </button>
+            <button className="btn-secondary" onClick={() => void handleCreate(false)} disabled={working}>Create without sending invites</button>
           </div>
         )}
       </div>

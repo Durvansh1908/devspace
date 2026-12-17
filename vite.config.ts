@@ -29,4 +29,17 @@ export default defineConfig(async () => ({
       ignored: ["**/src-tauri/**"],
     },
   },
+  build: {
+    chunkSizeWarningLimit: 1000,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/@splinetool")) return "vendor-spline";
+          if (id.includes("node_modules/three")) return "vendor-three";
+          if (id.includes("node_modules/@monaco-editor") || id.includes("node_modules/monaco-editor")) return "vendor-monaco";
+          if (id.includes("node_modules/socket.io-client")) return "vendor-socket";
+        },
+      },
+    },
+  },
 }));

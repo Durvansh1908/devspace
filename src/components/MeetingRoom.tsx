@@ -1,6 +1,7 @@
 // src/components/MeetingRoom.tsx
 import { useEffect, useRef, useState, useCallback } from "react";
 import { io, Socket } from "socket.io-client";
+import { api } from "../api/client";
 
 const SOCKET_URL = import.meta.env.VITE_API_URL?.replace("/api", "") || "http://localhost:3001";
 const ICE_SERVERS = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }] };
@@ -17,6 +18,11 @@ export default function MeetingRoom({ roomId, userName, onLeave }: MeetingRoomPr
   const [error, setError] = useState<string | null>(null);
   const [duration, setDuration] = useState(0);
   const [activeView, setActiveView] = useState<"grid" | "spotlight">("grid");
+  const [showChat, setShowChat] = useState(false);
+  const [chatMessages, setChatMessages] = useState<Array<{ sender: string; text: string; time: string }>>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [handRaised, setHandRaised] = useState(false);
+  const [copiedRoom, setCopiedRoom] = useState(false);
 
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -59,10 +65,35 @@ export default function MeetingRoom({ roomId, userName, onLeave }: MeetingRoomPr
     let mounted = true;
     const init = async () => {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        let stream: MediaStream | null = null;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              width: { ideal: 1280, min: 640 },
+              height: { ideal: 720, min: 480 },
+              frameRate: { ideal: 30, min: 15 },
+              facingMode: "user",
+            },
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+        } catch {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            if (mounted) setIsVideoOff(true);
+          } catch {
+            if (mounted) {
+              setIsMuted(true);
+              setIsVideoOff(true);
+            }
+          }
+        }
         localStreamRef.current = stream;
-        if (localVideoRef.current) localVideoRef.current.srcObject = stream;
-        const socket = io(SOCKET_URL);
+        if (localVideoRef.current && stream) localVideoRef.current.srcObject = stream;
+        const socket = io(SOCKET_URL, { auth: { token: api.getToken() } });
         socketRef.current = socket;
         socket.emit("call-join", { roomId, user: { id: socket.id, name: userName } });
         socket.on("call-user-joined", async ({ socketId, user }: { socketId: string; user: { name: string } }) => {
@@ -85,6 +116,9 @@ export default function MeetingRoom({ roomId, userName, onLeave }: MeetingRoomPr
         });
         socket.on("webrtc-answer", async ({ from, answer }: any) => { await peersRef.current[from]?.setRemoteDescription(new RTCSessionDescription(answer)); });
         socket.on("webrtc-ice", async ({ from, candidate }: any) => { try { await peersRef.current[from]?.addIceCandidate(new RTCIceCandidate(candidate)); } catch {} });
+        socket.on("call-chat", (msg: { sender: string; text: string; time: string }) => {
+          if (mounted) setChatMessages((prev) => [...prev, msg]);
+        });
         if (mounted) setIsConnecting(false);
       } catch {
         if (mounted) { setError("Camera/microphone access denied. Check browser permissions."); setIsConnecting(false); }
@@ -110,6 +144,17 @@ export default function MeetingRoom({ roomId, userName, onLeave }: MeetingRoomPr
     const t = localStreamRef.current?.getVideoTracks()[0];
     if (t) { t.enabled = !t.enabled; setIsVideoOff(v => !v); }
   };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key.toLowerCase() === "m") toggleMute();
+      else if (e.key.toLowerCase() === "v") toggleVideo();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const toggleScreen = async () => {
     if (isScreenSharing) {
@@ -194,7 +239,14 @@ export default function MeetingRoom({ roomId, userName, onLeave }: MeetingRoomPr
       <div className={`meet-grid meet-grid-${Math.min(cols, 4)}`}>
         {/* Local tile */}
         <div className="meet-tile meet-tile-local">
-          <video ref={localVideoRef} autoPlay muted playsInline className="meet-video" />
+          <video
+            ref={localVideoRef}
+            autoPlay
+            muted
+            playsInline
+            className="meet-video"
+            style={{ display: isVideoOff ? "none" : "block", width: "100%", height: "100%", objectFit: "cover" }}
+          />
           {isVideoOff && (
             <div className="meet-video-off">
               <div className="meet-avatar-large">{userName[0].toUpperCase()}</div>
@@ -246,12 +298,99 @@ export default function MeetingRoom({ roomId, userName, onLeave }: MeetingRoomPr
             <span className="meet-ctrl-icon">🖥️</span>
             <span className="meet-ctrl-label">{isScreenSharing ? "Stop Share" : "Share Screen"}</span>
           </button>
+          <button
+            className={`meet-ctrl-btn ${handRaised ? "meet-ctrl-active" : ""}`}
+            onClick={() => setHandRaised((h) => !h)}
+          >
+            <span className="meet-ctrl-icon">✋</span>
+            <span className="meet-ctrl-label">{handRaised ? "Lower Hand" : "Raise Hand"}</span>
+          </button>
+          <button
+            className={`meet-ctrl-btn ${showChat ? "meet-ctrl-active" : ""}`}
+            onClick={() => setShowChat((c) => !c)}
+          >
+            <span className="meet-ctrl-icon">💬</span>
+            <span className="meet-ctrl-label">Chat{chatMessages.length > 0 ? ` (${chatMessages.length})` : ""}</span>
+          </button>
+          <button
+            className="meet-ctrl-btn"
+            onClick={() => {
+              const url = `${window.location.origin}/?meeting=${encodeURIComponent(roomId)}`;
+              navigator.clipboard?.writeText(url).catch(() => {});
+              setCopiedRoom(true);
+              setTimeout(() => setCopiedRoom(false), 2000);
+            }}
+          >
+            <span className="meet-ctrl-icon">🔗</span>
+            <span className="meet-ctrl-label">{copiedRoom ? "Copied!" : "Copy Link"}</span>
+          </button>
           <button className="meet-ctrl-btn meet-ctrl-leave" onClick={handleLeave}>
             <span className="meet-ctrl-icon">📵</span>
             <span className="meet-ctrl-label">Leave</span>
           </button>
         </div>
       </div>
+
+      {showChat && (
+        <div
+          style={{
+            position: "fixed",
+            right: "20px",
+            bottom: "96px",
+            width: "320px",
+            height: "360px",
+            background: "#161822",
+            border: "1px solid rgba(255,255,255,0.12)",
+            borderRadius: "12px",
+            display: "flex",
+            flexDirection: "column",
+            zIndex: 50,
+            boxShadow: "0 12px 32px rgba(0,0,0,0.5)",
+          }}
+        >
+          <div style={{ padding: "10px 14px", borderBottom: "1px solid rgba(255,255,255,0.08)", display: "flex", justifyContent: "space-between", alignItems: "center", fontWeight: 600, fontSize: "13px" }}>
+            <span>Meeting Chat</span>
+            <button onClick={() => setShowChat(false)} style={{ background: "none", border: "none", color: "#9ca3af", cursor: "pointer" }}>✕</button>
+          </div>
+          <div style={{ flex: 1, overflowY: "auto", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "8px", fontSize: "13px" }}>
+            {chatMessages.length === 0 ? (
+              <p style={{ color: "#6b7280", textAlign: "center", marginTop: "40px" }}>No messages yet.</p>
+            ) : (
+              chatMessages.map((m, i) => (
+                <div key={i} style={{ background: "rgba(255,255,255,0.05)", padding: "8px 10px", borderRadius: "8px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "#9ca3af", marginBottom: "2px" }}>
+                    <strong>{m.sender}</strong>
+                    <span>{m.time}</span>
+                  </div>
+                  <div>{m.text}</div>
+                </div>
+              ))
+            )}
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const text = chatInput.trim();
+              if (!text) return;
+              const msg = { sender: userName, text, time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) };
+              setChatMessages((prev) => [...prev, msg]);
+              socketRef.current?.emit("call-chat", { roomId, ...msg });
+              setChatInput("");
+            }}
+            style={{ padding: "10px", borderTop: "1px solid rgba(255,255,255,0.08)", display: "flex", gap: "6px" }}
+          >
+            <input
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              placeholder="Send a message..."
+              style={{ flex: 1, background: "#0e1017", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "6px", padding: "6px 10px", color: "#fff", fontSize: "13px" }}
+            />
+            <button type="submit" style={{ background: "#6c63ff", border: "none", borderRadius: "6px", padding: "6px 12px", color: "#fff", cursor: "pointer", fontSize: "13px" }}>
+              Send
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

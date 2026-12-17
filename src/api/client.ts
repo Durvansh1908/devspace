@@ -1,114 +1,94 @@
-// src/api/client.ts
-// Frontend API client with type safety
+import type { Project, ProjectMember, User, ApiResponse } from "../types/shared";
 
-import type { Project, User, ApiResponse } from "../types/shared";
-
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:3001/api";
+const configuredApiUrl = import.meta.env.VITE_API_URL || "http://localhost:3001";
+const API_BASE = `${configuredApiUrl.replace(/\/+$/, "").replace(/\/api$/, "")}/api`;
 
 class ApiClient {
-  private token: string | null = null;
-
   setToken(token: string) {
-    this.token = token;
-    localStorage.setItem("auth_token", token);
+    localStorage.setItem("token", token);
   }
 
   getToken() {
-    return this.token || localStorage.getItem("auth_token");
+    return localStorage.getItem("token") || localStorage.getItem("auth_token");
   }
 
   clearToken() {
-    this.token = null;
+    localStorage.removeItem("token");
     localStorage.removeItem("auth_token");
   }
 
-  private async request<T>(
-    method: string,
-    endpoint: string,
-    body?: unknown
-  ): Promise<T> {
-    const headers: HeadersInit = {
-      "Content-Type": "application/json",
-    };
-
+  private async request<T>(method: string, endpoint: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
     const token = this.getToken();
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
+    if (token) headers.Authorization = `Bearer ${token}`;
 
     const response = await fetch(`${API_BASE}${endpoint}`, {
       method,
       headers,
-      body: body ? JSON.stringify(body) : undefined,
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
-
+    const result = await response.json().catch(() => ({})) as { error?: string };
     if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || `HTTP ${response.status}`);
+      if (response.status === 401 || response.status === 403) {
+        this.clearToken();
+        window.dispatchEvent(new Event("devspace:session-expired"));
+      }
+      throw new Error(result.error || `Request failed (${response.status})`);
     }
-
-    return response.json();
+    return result as T;
   }
 
-  // Auth
   async signup(name: string, email: string, password: string) {
-    const res = await this.request<{ token: string; user: User }>(
-      "POST",
-      "/auth/signup",
-      { name, email, password }
-    );
-    this.setToken(res.token);
-    return res.user;
+    const result = await this.request<{ token: string; user: User }>("POST", "/auth/signup", { name, email, password });
+    this.setToken(result.token);
+    return result.user;
   }
 
   async login(email: string, password: string) {
-    const res = await this.request<{ token: string; user: User }>(
-      "POST",
-      "/auth/login",
-      { email, password }
-    );
-    this.setToken(res.token);
-    return res.user;
+    const result = await this.request<{ token: string; user: User }>("POST", "/auth/login", { email, password });
+    this.setToken(result.token);
+    return result.user;
   }
 
-  async getMe() {
+  getMe() {
     return this.request<User>("GET", "/auth/me");
   }
 
-  async logout() {
+  logout() {
     this.clearToken();
   }
 
-  // Projects
-  async getProjects() {
+  getProjects() {
     return this.request<Project[]>("GET", "/projects");
   }
 
-  async getProject(id: string) {
-    return this.request<Project>("GET", `/projects/${id}`);
+  getProject(id: string) {
+    return this.request<Project>("GET", `/projects/${encodeURIComponent(id)}`);
   }
 
-  async createProject(name: string, description?: string, members?: ProjectMember[]) {
-    return this.request<Project>("POST", "/projects", {
-      name,
-      description,
-      members,
-    });
+  createProject(name: string, description?: string, _members?: ProjectMember[]) {
+    return this.request<Project>("POST", "/projects", { name, description });
   }
 
-  async updateProject(id: string, name: string, description?: string) {
-    return this.request<Project>("PUT", `/projects/${id}`, {
-      name,
-      description,
-    });
+  inviteToProject(id: string, email: string, domain?: string) {
+    return this.request<{ message: string; inviteUrl: string; emailSent: boolean }>(
+      "POST",
+      `/projects/${encodeURIComponent(id)}/invitations`,
+      { email, domain },
+    );
   }
 
-  async deleteProject(id: string) {
-    return this.request<ApiResponse>("DELETE", `/projects/${id}`);
+  acceptInvitation(token: string) {
+    return this.request<Project>("POST", "/projects/accept-invitation", { token });
+  }
+
+  updateProject(id: string, name: string, description?: string) {
+    return this.request<Project>("PUT", `/projects/${encodeURIComponent(id)}`, { name, description });
+  }
+
+  deleteProject(id: string) {
+    return this.request<ApiResponse>("DELETE", `/projects/${encodeURIComponent(id)}`);
   }
 }
-
-// Missing import — add this after the imports block above
-import type { ProjectMember } from "../types/shared";
 
 export const api = new ApiClient();

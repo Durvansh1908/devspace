@@ -5,8 +5,11 @@ import AIAssistant from "./AIAssistant";
 import FileExplorer from "./components/FileExplorer";
 import Terminal from "./components/Terminal";
 import ThemeToggle from "./components/ThemeToggle";
+import { useTheme } from "./context/ThemeContext";
 import { io, Socket } from "socket.io-client";
+import { openPath } from "@tauri-apps/plugin-opener";
 import { ensureProjectFolder, readFile, saveFile, createFile } from "./api/fileSystem";
+import { api } from "./api/client";
 
 const SOCKET_URL = import.meta.env.VITE_API_URL?.replace("/api", "") || "http://localhost:3001";
 
@@ -51,10 +54,20 @@ function getExt(d: string) {
   return "tsx";
 }
 
+function getWorkspaceFileKey(path: string | null, root: string, fallback: string) {
+  if (!path || !root) return fallback;
+  const normalizedPath = path.replace(/\\/g, "/");
+  const normalizedRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  return normalizedPath.startsWith(`${normalizedRoot}/`)
+    ? normalizedPath.slice(normalizedRoot.length + 1)
+    : normalizedPath.split("/").pop() ?? fallback;
+}
+
 export default function CodeEditor({
   domain, memberName, projectId, userId, allDomainCode, onBack, onCodeChange,
 }: CodeEditorProps) {
   const effectiveProjectId = projectId ?? "local";
+  const { resolvedTheme } = useTheme();
   const [code, setCode] = useState(DEFAULT_CODE[domain] ?? "// Start coding...");
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [activeFileName, setActiveFileName] = useState(`${domain.toLowerCase()}.${getExt(domain)}`);
@@ -62,15 +75,38 @@ export default function CodeEditor({
   const [collaborators, setCollaborators] = useState<Record<string, Collaborator>>({});
   const [isSaved, setIsSaved] = useState(true);
   const [isTauri, setIsTauri] = useState(false);
+  const [showExplorer, setShowExplorer] = useState(true);
+  const [showTerminal, setShowTerminal] = useState(true);
+  const [cursorPos, setCursorPos] = useState({ lineNumber: 1, column: 1 });
+  const [collaborationError, setCollaborationError] = useState("");
+  const [saveError, setSaveError] = useState("");
   const socketRef = useRef<Socket | null>(null);
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
   const decorationsRef = useRef<string[]>([]);
   const myColor = useRef(CURSOR_COLORS[Math.floor(Math.random() * CURSOR_COLORS.length)]);
   const suppressEmit = useRef(false);
+  const fileKeyRef = useRef(activeFileName);
+  const changeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  fileKeyRef.current = getWorkspaceFileKey(activeFilePath, projectRoot, activeFileName);
 
   // Detect Tauri environment — fs/terminal only work in the desktop app
   useEffect(() => {
     setIsTauri(typeof (window as any).__TAURI_INTERNALS__ !== "undefined");
+  }, []);
+
+  // VS Code-style keyboard shortcuts: Ctrl+B (Explorer), Ctrl+` (Terminal)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setShowExplorer((prev) => !prev);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "`") {
+        e.preventDefault();
+        setShowTerminal((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
   // Resolve / create the on-disk project folder for this domain
@@ -84,11 +120,13 @@ export default function CodeEditor({
   // Socket setup — real-time collaboration
   useEffect(() => {
     if (!projectId) return;
-    const socket = io(SOCKET_URL);
+    const socket = io(SOCKET_URL, { auth: { token: api.getToken() } });
     socketRef.current = socket;
 
     socket.emit("join-project", {
       projectId,
+      domain,
+      filePath: fileKeyRef.current,
       user: { id: userId || socket.id, name: memberName, color: myColor.current },
     });
 
@@ -100,37 +138,114 @@ export default function CodeEditor({
       setCollaborators((prev) => { const n = { ...prev }; delete n[socketId]; return n; });
     });
 
-    socket.on("code-update", ({ code: incoming, domain: d }: { code: string; domain: string }) => {
-      if (d !== domain) return;
+    socket.on("code-update", ({ code: incoming, domain: d, filePath }: { code: string; domain: string; filePath: string }) => {
+      if (d !== domain || filePath !== fileKeyRef.current) return;
       suppressEmit.current = true;
       setCode(incoming);
       setTimeout(() => { suppressEmit.current = false; }, 50);
     });
 
-    socket.on("cursor-update", ({ socketId, position, userName, color }: { socketId: string; position: { lineNumber: number; column: number }; userName: string; color: string }) => {
+    socket.on("code-state", ({ code: incoming, domain: d, filePath }: { code: string; domain: string; filePath: string }) => {
+      if (d !== domain || filePath !== fileKeyRef.current) return;
+      suppressEmit.current = true;
+      setCode(incoming);
+      setIsSaved(false);
+      onCodeChange?.(domain, incoming);
+      setTimeout(() => { suppressEmit.current = false; }, 50);
+    });
+
+    socket.on("cursor-update", ({ socketId, position, userName, color, domain: d }: { socketId: string; position: { lineNumber: number; column: number }; userName: string; color: string; domain: string }) => {
+      if (d !== domain) return;
       setCollaborators((prev) => ({ ...prev, [socketId]: { socketId, name: userName, color, position } }));
     });
+    socket.on("project-error", (message: string) => setCollaborationError(message));
+    socket.on("connect_error", () => setCollaborationError("Collaboration requires a valid signed-in session."));
 
     return () => {
       socket.emit("leave-project", projectId);
       socket.disconnect();
+      if (changeTimerRef.current) clearTimeout(changeTimerRef.current);
     };
-  }, [projectId, domain, memberName, userId]);
+  }, [projectId, domain, memberName, userId, onCodeChange]);
 
-  // Remote cursor decorations
+  // Inject per-user cursor styles dynamically so each collaborator
+  // gets their own color without conflicting with global CSS.
+  useEffect(() => {
+    const styleId = "devspace-remote-cursors";
+    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = styleId;
+      document.head.appendChild(styleEl);
+    }
+
+    const rules = Object.values(collaborators).map((c) => {
+      const safeId = c.socketId.replace(/[^a-z0-9]/gi, "");
+      return `
+        .remote-cursor-${safeId} {
+          border-left: 2px solid ${c.color} !important;
+          margin-left: -1px;
+          pointer-events: none;
+          animation: remote-cursor-blink 1.2s ease-in-out infinite;
+        }
+        .remote-cursor-${safeId}::before {
+          content: "${c.name.replace(/"/g, "")}";
+          position: absolute;
+          top: -20px;
+          left: -1px;
+          background: ${c.color};
+          color: #ffffff;
+          font-size: 10px;
+          font-weight: 700;
+          font-family: 'Inter', sans-serif;
+          padding: 1px 6px;
+          border-radius: 3px 3px 3px 0;
+          white-space: nowrap;
+          pointer-events: none;
+          z-index: 999;
+          line-height: 16px;
+        }
+      `;
+    });
+
+    styleEl.textContent = `
+      @keyframes remote-cursor-blink {
+        0%, 100% { opacity: 1; }
+        50%       { opacity: 0.4; }
+      }
+      ${rules.join("\n")}
+    `;
+
+    return () => { styleEl && (styleEl.textContent = ""); };
+  }, [collaborators]);
+
+  // Apply Monaco decorations using the per-user class names
   useEffect(() => {
     const editor = editorRef.current;
     if (!editor) return;
     const decorations = Object.values(collaborators)
       .filter((c) => c.position)
-      .map((c) => ({
-        range: {
-          startLineNumber: c.position!.lineNumber, startColumn: c.position!.column,
-          endLineNumber: c.position!.lineNumber, endColumn: c.position!.column + 1,
-        },
-        options: { className: "remote-cursor", stickiness: 1, zIndex: 100, hoverMessage: { value: c.name } },
-      }));
-    decorationsRef.current = (editor as any).deltaDecorations(decorationsRef.current, decorations);
+      .map((c) => {
+        const safeId = c.socketId.replace(/[^a-z0-9]/gi, "");
+        return {
+          range: {
+            startLineNumber: c.position!.lineNumber,
+            startColumn: c.position!.column,
+            endLineNumber: c.position!.lineNumber,
+            endColumn: c.position!.column + 1,
+          },
+          options: {
+            className: `remote-cursor-${safeId}`,
+            stickiness: 1,
+            zIndex: 100,
+            hoverMessage: { value: `**${c.name}** is editing here` },
+          },
+        };
+      });
+    decorationsRef.current = (editor as any).deltaDecorations(
+      decorationsRef.current,
+      decorations
+    );
   }, [collaborators]);
 
   const handleCodeChange = useCallback((val: string | undefined) => {
@@ -139,7 +254,15 @@ export default function CodeEditor({
     setIsSaved(false);
     onCodeChange?.(domain, newCode);
     if (!suppressEmit.current && projectId && socketRef.current) {
-      socketRef.current.emit("code-change", { projectId, code: newCode, domain });
+      if (changeTimerRef.current) clearTimeout(changeTimerRef.current);
+      changeTimerRef.current = setTimeout(() => {
+        socketRef.current?.emit("code-change", {
+          projectId,
+          code: newCode,
+          domain,
+          filePath: fileKeyRef.current,
+        });
+      }, 300);
     }
   }, [domain, projectId, onCodeChange]);
 
@@ -148,7 +271,7 @@ export default function CodeEditor({
     editor.onDidChangeCursorPosition((e) => {
       if (projectId && socketRef.current) {
         socketRef.current.emit("cursor-move", {
-          projectId, position: { lineNumber: e.position.lineNumber, column: e.position.column },
+          projectId, domain, position: { lineNumber: e.position.lineNumber, column: e.position.column },
           userId, userName: memberName, color: myColor.current,
         });
       }
@@ -162,10 +285,17 @@ export default function CodeEditor({
       const content = await readFile(path);
       setCode(content);
       setActiveFilePath(path);
-      setActiveFileName(path.split("/").pop() ?? path.split("\\").pop() ?? "file");
+      setActiveFileName(path.split(/[\\/]/).pop() ?? "file");
       setIsSaved(true);
+      setSaveError("");
+      socketRef.current?.emit("open-file", {
+        projectId,
+        domain,
+        filePath: getWorkspaceFileKey(path, projectRoot, path.split(/[\\/]/).pop() ?? "file"),
+      });
     } catch (err) {
       console.error("Failed to read file:", err);
+      setSaveError(err instanceof Error ? err.message : "Could not read this file");
     }
   };
 
@@ -174,6 +304,7 @@ export default function CodeEditor({
       try {
         await saveFile(activeFilePath, code);
         setIsSaved(true);
+        setSaveError("");
       } catch (err) {
         console.error("Save failed:", err);
       }
@@ -185,11 +316,13 @@ export default function CodeEditor({
         setActiveFilePath(path);
         setActiveFileName(defaultName);
         setIsSaved(true);
+        setSaveError("");
       } catch (err) {
         console.error("Save failed:", err);
+        setSaveError(err instanceof Error ? err.message : "Could not save this file");
       }
     } else {
-      setIsSaved(true); // web fallback — nothing to persist to disk
+      setSaveError("Open DevSpace desktop to save project files to disk.");
     }
   };
 
@@ -201,7 +334,7 @@ export default function CodeEditor({
   const collabList = Object.values(collaborators);
 
   return (
-    <div className="editor-container">
+    <div className="editor-container" data-editor-theme={resolvedTheme}>
       <div className="editor-topbar">
         <div className="editor-topbar-left">
           <button className="editor-back-btn" onClick={onBack}>←</button>
@@ -228,9 +361,10 @@ export default function CodeEditor({
               </div>
             ))}
             {collabList.length > 0 && <span className="collab-count">{collabList.length + 1} online</span>}
+            {collaborationError && <span role="status" className="collab-count">{collaborationError}</span>}
           </div>
-          <button className="editor-action-btn save" onClick={handleSave}>
-            {isSaved ? "✓ Saved" : "💾 Save"}
+          <button className="editor-action-btn save" onClick={handleSave} title={saveError || undefined}>
+            {saveError ? "⚠ Save issue" : isSaved ? "✓ Saved" : "💾 Save"}
           </button>
           <AIAssistant
             code={code} domain={domain} allDomainCode={allDomainCode}
@@ -239,8 +373,76 @@ export default function CodeEditor({
         </div>
       </div>
 
-      <div className="editor-body" style={{ display: "flex", position: "relative", flex: 1, overflow: "hidden" }}>
-        {isTauri ? (
+      <div className="editor-body" style={{ display: "flex", position: "relative", flex: 1, minHeight: 0, overflow: "hidden" }}>
+        {/* VS Code-style Activity Bar */}
+        <div
+          style={{
+            width: "48px",
+            background: "#181818",
+            borderRight: "1px solid #2b2b2b",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            paddingTop: "8px",
+            gap: "8px",
+            flexShrink: 0,
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setShowExplorer((v) => !v)}
+            title="Explorer (Ctrl+B)"
+            style={{
+              width: "36px",
+              height: "36px",
+              borderRadius: "6px",
+              border: "none",
+              background: showExplorer ? "rgba(255,255,255,0.1)" : "transparent",
+              color: showExplorer ? "#ffffff" : "#858585",
+              cursor: "pointer",
+              fontSize: "18px",
+            }}
+          >
+            📁
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowTerminal((v) => !v)}
+            title="Terminal (Ctrl+`)"
+            style={{
+              width: "36px",
+              height: "36px",
+              borderRadius: "6px",
+              border: "none",
+              background: showTerminal ? "rgba(255,255,255,0.1)" : "transparent",
+              color: showTerminal ? "#ffffff" : "#858585",
+              cursor: "pointer",
+              fontSize: "16px",
+            }}
+          >
+            ⌨️
+          </button>
+          {isTauri && projectRoot && (
+            <button
+              type="button"
+              onClick={() => openPath(projectRoot).catch((err) => console.error("Failed to open folder:", err))}
+              title={`Open ${projectRoot} in OS`}
+              style={{
+                width: "36px",
+                height: "36px",
+                borderRadius: "6px",
+                border: "none",
+                background: "transparent",
+                color: "#858585",
+                cursor: "pointer",
+                fontSize: "16px",
+              }}
+            >
+              📂
+            </button>
+          )}
+        </div>
+        {showExplorer && (isTauri ? (
           <FileExplorer
             projectId={effectiveProjectId}
             domain={domain}
@@ -254,6 +456,39 @@ export default function CodeEditor({
               <p className="file-explorer-empty">File system access requires the DevSpace desktop app. Running in browser preview mode — changes aren't saved to disk.</p>
             </div>
           </div>
+        ))}
+
+        {/* Collaborator presence — shows below file explorer */}
+        {collabList.length > 0 && (
+          <div style={{
+            position: "absolute", bottom: 200, left: 0, width: 220,
+            background: "#1e1e1e", borderTop: "1px solid #3c3c3c",
+            padding: "8px 0",
+          }}>
+            <p style={{ fontSize: "10px", fontWeight: 700, color: "#858585", letterSpacing: "1px", padding: "0 12px 6px", margin: 0 }}>
+              ▾ COLLABORATORS
+            </p>
+            {collabList.map((c) => (
+              <div key={c.socketId} style={{
+                display: "flex", alignItems: "center", gap: "8px",
+                padding: "4px 12px", fontSize: "12px", color: "#cccccc",
+              }}>
+                <span style={{
+                  width: 8, height: 8, borderRadius: "50%",
+                  background: c.color, flexShrink: 0,
+                  boxShadow: `0 0 6px ${c.color}88`,
+                }} />
+                <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {c.name}
+                </span>
+                {c.position && (
+                  <span style={{ fontSize: "10px", color: "#6b7280", fontFamily: "monospace" }}>
+                    L{c.position.lineNumber}:{c.position.column}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
         )}
 
         <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
@@ -263,8 +498,29 @@ export default function CodeEditor({
               language={detectedLanguage}
               value={code}
               onChange={handleCodeChange}
-              onMount={handleEditorMount}
-              theme="vs-dark"
+              onMount={(editor, monaco) => {
+                handleEditorMount(editor, monaco);
+                editor.onDidChangeCursorPosition((e) => {
+                  setCursorPos({ lineNumber: e.position.lineNumber, column: e.position.column });
+                });
+              }}
+              theme={resolvedTheme === "light" ? "devspace-light" : "vs-dark"}
+              beforeMount={(monaco) => {
+                monaco.editor.defineTheme("devspace-light", {
+                  base: "vs",
+                  inherit: true,
+                  rules: [],
+                  colors: {
+                    "editor.background": "#ffffff",
+                    "editor.foreground": "#1a1a2e",
+                    "editorLineNumber.foreground": "#9ca3af",
+                    "editorLineNumber.activeForeground": "#6c63ff",
+                    "editor.lineHighlightBackground": "#f0f1f7",
+                    "editorCursor.foreground": "#6c63ff",
+                    "editor.selectionBackground": "#6c63ff33",
+                  },
+                });
+              }}
               options={{
                 fontSize: 14,
                 fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
@@ -285,19 +541,72 @@ export default function CodeEditor({
             />
           </div>
 
-          <div style={{ height: "200px", borderTop: "1px solid #3c3c3c", flexShrink: 0 }}>
-            {isTauri && projectRoot ? (
-              <Terminal cwd={projectRoot} />
-            ) : (
-              <div className="real-terminal">
-                <div className="real-terminal-body">
-                  <div className="real-terminal-line real-terminal-info">
-                    Terminal requires the DevSpace desktop app to access your OS shell.
+          {showTerminal && (
+            <div style={{ height: "200px", borderTop: "1px solid #3c3c3c", flexShrink: 0 }}>
+              {isTauri && projectRoot ? (
+                <Terminal cwd={projectRoot} />
+              ) : (
+                <div className="real-terminal">
+                  <div className="real-terminal-body">
+                    <div className="real-terminal-line real-terminal-info">
+                      Terminal requires the DevSpace desktop app to access your OS shell.
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div
+        className="editor-statusbar"
+        style={{
+          height: "24px",
+          background: "#007acc",
+          color: "#ffffff",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          padding: "0 12px",
+          fontSize: "12px",
+          flexShrink: 0,
+          userSelect: "none",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+          <button
+            type="button"
+            onClick={() => setShowExplorer((v) => !v)}
+            title="Toggle Explorer (Ctrl+B)"
+            style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", padding: 0, fontSize: "12px" }}
+          >
+            {showExplorer ? "▾ Explorer" : "▸ Explorer"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowTerminal((v) => !v)}
+            title="Toggle Terminal (Ctrl+`)"
+            style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", padding: 0, fontSize: "12px" }}
+          >
+            {showTerminal ? "▾ Terminal" : "▸ Terminal"}
+          </button>
+          {isTauri && projectRoot && (
+            <button
+              type="button"
+              onClick={() => openPath(projectRoot).catch((err) => console.error("Failed to open folder:", err))}
+              title={`Open ${projectRoot} in OS File Explorer`}
+              style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", padding: 0, fontSize: "12px" }}
+            >
+              📁 Open in OS
+            </button>
+          )}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
+          <span>Ln {cursorPos.lineNumber}, Col {cursorPos.column}</span>
+          <span>UTF-8</span>
+          <span style={{ textTransform: "uppercase" }}>{detectedLanguage}</span>
+          <span>{isTauri ? "Desktop OS" : "Browser"}</span>
         </div>
       </div>
     </div>

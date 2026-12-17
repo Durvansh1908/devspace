@@ -1,8 +1,9 @@
 // src/components/FileExplorer.tsx
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, type ReactNode } from "react";
 import {
-  listFiles, createFile, createFolder, deleteFile, renameFile, FileNode,
+  listFiles, createFile, createFolder, deleteFile, renameFile, ensureProjectFolder, FileNode,
 } from "../api/fileSystem";
+import { openPath } from "@tauri-apps/plugin-opener";
 
 interface FileExplorerProps {
   projectId: string;
@@ -19,17 +20,17 @@ export default function FileExplorer({ projectId, domain, activeFilePath, onFile
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; path: string } | null>(null);
+  const [error, setError] = useState("");
 
   const refresh = useCallback(async () => {
     setLoading(true);
+    setError("");
     try {
       const f = await listFiles(projectId, domain);
-      setFiles(f.sort((a, b) => {
-        if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      }));
+      setFiles(f);
     } catch (err) {
       console.error("Failed to list files:", err);
+      setError(err instanceof Error ? err.message : "Could not read project files");
     } finally {
       setLoading(false);
     }
@@ -38,28 +39,38 @@ export default function FileExplorer({ projectId, domain, activeFilePath, onFile
   useEffect(() => { refresh(); }, [refresh]);
 
   const handleCreate = async () => {
+    if (!creating) return;
     if (!newName.trim()) { setCreating(null); return; }
+    const type = creating;
+    setCreating(null);
     try {
-      if (creating === "file") await createFile(projectId, domain, newName.trim());
-      else if (creating === "folder") await createFolder(projectId, domain, newName.trim());
+      if (type === "file") await createFile(projectId, domain, newName.trim());
+      else await createFolder(projectId, domain, newName.trim());
       setNewName("");
-      setCreating(null);
       await refresh();
     } catch (err) {
       console.error("Create failed:", err);
+      setError(err instanceof Error ? err.message : "Could not create file or folder");
     }
   };
 
   const handleRename = async (oldPath: string) => {
     if (!renameValue.trim()) { setRenamingPath(null); return; }
-    const dir = oldPath.substring(0, oldPath.lastIndexOf("/"));
-    const newPath = `${dir}/${renameValue.trim()}`;
+    const separatorIndex = Math.max(oldPath.lastIndexOf("/"), oldPath.lastIndexOf("\\"));
+    const dir = oldPath.substring(0, separatorIndex);
+    const nextName = renameValue.trim();
+    if (/[\\/<>:"|?*\u0000-\u001f]/.test(nextName) || nextName === "." || nextName === "..") {
+      setError("Use a valid file or folder name without path separators");
+      return;
+    }
+    const newPath = `${dir}${oldPath[separatorIndex] ?? "\\"}${nextName}`;
     try {
       await renameFile(oldPath, newPath);
       setRenamingPath(null);
       await refresh();
     } catch (err) {
       console.error("Rename failed:", err);
+      setError(err instanceof Error ? err.message : "Could not rename file");
     }
   };
 
@@ -70,6 +81,15 @@ export default function FileExplorer({ projectId, domain, activeFilePath, onFile
       await refresh();
     } catch (err) {
       console.error("Delete failed:", err);
+      setError(err instanceof Error ? err.message : "Could not delete file");
+    }
+  };
+
+  const handleOpenInSystem = async () => {
+    try {
+      await openPath(await ensureProjectFolder(projectId, domain));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not open this workspace in the system file manager");
     }
   };
 
@@ -82,6 +102,39 @@ export default function FileExplorer({ projectId, domain, activeFilePath, onFile
     return map[ext ?? ""] ?? "📄";
   };
 
+  const renderNode = (file: FileNode, depth = 0): ReactNode => (
+    <div key={file.path}>
+      {renamingPath === file.path ? (
+        <input
+          autoFocus
+          className="file-explorer-rename-input"
+          style={{ marginLeft: `${depth * 14}px` }}
+          value={renameValue}
+          onChange={(event) => setRenameValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") void handleRename(file.path);
+            if (event.key === "Escape") setRenamingPath(null);
+          }}
+          onClick={(event) => event.stopPropagation()}
+        />
+      ) : (
+        <div
+          className={`editor-file ${activeFilePath === file.path ? "active" : ""}`}
+          style={{ paddingLeft: `${12 + depth * 14}px` }}
+          onClick={() => !file.isDirectory && onFileSelect(file.path)}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setContextMenu({ x: event.clientX, y: event.clientY, path: file.path });
+          }}
+        >
+          <span>{file.isDirectory ? "📁" : getFileIcon(file.name)}</span> {file.name}
+        </div>
+      )}
+      {file.children?.map((child) => renderNode(child, depth + 1))}
+    </div>
+  );
+
   return (
     <div className="file-explorer" onClick={() => setContextMenu(null)}>
       <div className="file-explorer-header">
@@ -89,6 +142,7 @@ export default function FileExplorer({ projectId, domain, activeFilePath, onFile
         <div className="file-explorer-actions">
           <button title="New File" onClick={() => { setCreating("file"); setNewName(""); }}>📄+</button>
           <button title="New Folder" onClick={() => { setCreating("folder"); setNewName(""); }}>📁+</button>
+          <button title="Open in system file manager" onClick={() => void handleOpenInSystem()}>↗</button>
           <button title="Refresh" onClick={refresh}>↻</button>
         </div>
       </div>
@@ -106,7 +160,6 @@ export default function FileExplorer({ projectId, domain, activeFilePath, onFile
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") handleCreate(); if (e.key === "Escape") setCreating(null); }}
-              onBlur={handleCreate}
               placeholder={creating === "file" ? "filename.tsx" : "folder-name"}
             />
           </div>
@@ -115,36 +168,14 @@ export default function FileExplorer({ projectId, domain, activeFilePath, onFile
         {!loading && files.length === 0 && !creating && (
           <p className="file-explorer-empty">No files yet — create one above</p>
         )}
+        {error && <p role="alert" className="file-explorer-empty">{error}</p>}
 
-        {files.map((f) => (
-          <div
-            key={f.path}
-            className={`editor-file ${activeFilePath === f.path ? "active" : ""}`}
-            onClick={() => !f.isDirectory && onFileSelect(f.path)}
-            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setContextMenu({ x: e.clientX, y: e.clientY, path: f.path }); }}
-          >
-            {renamingPath === f.path ? (
-              <input
-                autoFocus
-                className="file-explorer-rename-input"
-                value={renameValue}
-                onChange={(e) => setRenameValue(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") handleRename(f.path); if (e.key === "Escape") setRenamingPath(null); }}
-                onBlur={() => handleRename(f.path)}
-                onClick={(e) => e.stopPropagation()}
-              />
-            ) : (
-              <>
-                <span>{f.isDirectory ? "📁" : getFileIcon(f.name)}</span> {f.name}
-              </>
-            )}
-          </div>
-        ))}
+        {files.map((file) => renderNode(file))}
       </div>
 
       {contextMenu && (
         <div className="file-context-menu" style={{ top: contextMenu.y, left: contextMenu.x }} onClick={(e) => e.stopPropagation()}>
-          <button onClick={() => { setRenamingPath(contextMenu.path); setRenameValue(contextMenu.path.split("/").pop() ?? ""); setContextMenu(null); }}>
+          <button onClick={() => { setRenamingPath(contextMenu.path); setRenameValue(contextMenu.path.split(/[\\/]/).pop() ?? ""); setContextMenu(null); }}>
             ✏️ Rename
           </button>
           <button onClick={() => handleDelete(contextMenu.path)} className="file-context-danger">

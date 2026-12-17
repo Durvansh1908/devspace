@@ -28,26 +28,48 @@ export async function ensureProjectFolder(projectId: string, domain: string): Pr
 
 export async function listFiles(projectId: string, domain: string): Promise<FileNode[]> {
   const root = await ensureProjectFolder(projectId, domain);
-  const entries = await readDir(root);
-  return entries.map((e) => ({
-    name: e.name ?? "unknown",
-    path: `${root}/${e.name}`,
-    isDirectory: e.isDirectory,
-  }));
+  const readTree = async (directory: string): Promise<FileNode[]> => {
+    const entries = await readDir(directory);
+    const nodes = await Promise.all(entries.map(async (entry) => {
+      const name = entry.name ?? "unknown";
+      const path = await join(directory, name);
+      return {
+        name,
+        path,
+        isDirectory: entry.isDirectory,
+        ...(entry.isDirectory ? { children: await readTree(path) } : {}),
+      };
+    }));
+    return nodes.sort((a, b) => {
+      if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  };
+  return readTree(root);
 }
 
 export async function createFile(projectId: string, domain: string, fileName: string, content = ""): Promise<string> {
+  validateEntryName(fileName);
   const root = await ensureProjectFolder(projectId, domain);
   const path = await join(root, fileName);
+  if (await exists(path)) throw new Error("A file or folder with that name already exists");
   await writeTextFile(path, content);
   return path;
 }
 
 export async function createFolder(projectId: string, domain: string, folderName: string): Promise<string> {
+  validateEntryName(folderName);
   const root = await ensureProjectFolder(projectId, domain);
   const path = await join(root, folderName);
+  if (await exists(path)) throw new Error("A file or folder with that name already exists");
   await mkdir(path, { recursive: true });
   return path;
+}
+
+function validateEntryName(name: string) {
+  if (!name.trim() || name === "." || name === ".." || /[\\/<>:"|?*\u0000-\u001f]/.test(name)) {
+    throw new Error("Use a valid file or folder name without path separators");
+  }
 }
 
 export async function readFile(path: string): Promise<string> {
@@ -59,7 +81,7 @@ export async function saveFile(path: string, content: string): Promise<void> {
 }
 
 export async function deleteFile(path: string): Promise<void> {
-  await remove(path);
+  await remove(path, { recursive: true });
 }
 
 export async function renameFile(oldPath: string, newPath: string): Promise<void> {

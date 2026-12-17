@@ -1,22 +1,61 @@
-import { useState, Suspense } from "react";
+import { useState, useEffect, Suspense, lazy } from "react";
 import "./App.css";
 import ParticleBackground from "./ParticleBackground";
-import Spline from "@splinetool/react-spline";
 import { LogoFull } from "./Logo";
 import Dashboard from "./Dashboard";
+import type { User } from "./types/shared";
+import { api } from "./api/client";
+
+const Spline = lazy(() => import("@splinetool/react-spline"));
 
 type Screen = "landing" | "login" | "signup" | "dashboard";
 
+const API_ORIGIN = (import.meta.env.VITE_API_URL || "http://localhost:3001").replace(/\/+$/, "").replace(/\/api$/, "");
+const API_BASE = `${API_ORIGIN}/api`;
+
 function App() {
-  const [screen, setScreen] = useState<Screen>("landing");
-  const [userName, setUserName] = useState("");
+  const [savedUser] = useState<User | null>(() => {
+    try {
+      const raw = localStorage.getItem("user");
+      return raw ? JSON.parse(raw) as User : null;
+    } catch {
+      localStorage.removeItem("user");
+      return null;
+    }
+  });
+  const [screen, setScreen] = useState<Screen>(() => api.getToken() && savedUser ? "dashboard" : "landing");
+  const [user, setUser] = useState<User | null>(savedUser);
+
+  const handleLogout = () => {
+    api.logout();
+    localStorage.removeItem("user");
+    setUser(null);
+    setScreen("landing");
+  };
+
+  useEffect(() => {
+    const handleExpiredSession = () => handleLogout();
+    window.addEventListener("devspace:session-expired", handleExpiredSession);
+    if (screen !== "dashboard") {
+      return () => window.removeEventListener("devspace:session-expired", handleExpiredSession);
+    }
+    api.getMe()
+      .then((currentUser) => {
+        localStorage.setItem("user", JSON.stringify(currentUser));
+        setUser(currentUser);
+      })
+      .catch(() => handleLogout());
+    return () => window.removeEventListener("devspace:session-expired", handleExpiredSession);
+  }, []);
 
   return (
     <div className="app">
       {screen === "landing" && <Landing onLogin={() => setScreen("login")} onSignup={() => setScreen("signup")} />}
-      {screen === "login" && <Login onBack={() => setScreen("landing")} onSuccess={(name) => { setUserName(name); setScreen("dashboard"); }} />}
-      {screen === "signup" && <Signup onBack={() => setScreen("landing")} onSuccess={(name) => { setUserName(name); setScreen("dashboard"); }} />}
-      {screen === "dashboard" && <Dashboard userName={userName} />}
+      {screen === "login" && <Login onBack={() => setScreen("landing")} onSuccess={(nextUser) => { setUser(nextUser); setScreen("dashboard"); }} />}
+      {screen === "signup" && <Signup onBack={() => setScreen("landing")} onSuccess={(nextUser) => { setUser(nextUser); setScreen("dashboard"); }} />}
+      {screen === "dashboard" && user && (
+        <Dashboard userName={user.name} userId={user.id} userEmail={user.email} onLogout={handleLogout} />
+      )}
     </div>
   );
 }
@@ -71,7 +110,7 @@ function Landing({ onLogin, onSignup }: { onLogin: () => void; onSignup: () => v
   );
 }
 
-function Login({ onBack, onSuccess }: { onBack: () => void; onSuccess: (name: string) => void }) {
+function Login({ onBack, onSuccess }: { onBack: () => void; onSuccess: (user: User) => void }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -82,7 +121,7 @@ function Login({ onBack, onSuccess }: { onBack: () => void; onSuccess: (name: st
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("http://localhost:3001/api/auth/login", {
+      const res = await fetch(`${API_BASE}/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password })
@@ -91,7 +130,7 @@ function Login({ onBack, onSuccess }: { onBack: () => void; onSuccess: (name: st
       if (data.token) {
         localStorage.setItem("token", data.token);
         localStorage.setItem("user", JSON.stringify(data.user));
-        onSuccess(data.user.name);
+        onSuccess(data.user as User);
       } else {
         setError(data.error || "Login failed");
       }
@@ -141,7 +180,7 @@ function Login({ onBack, onSuccess }: { onBack: () => void; onSuccess: (name: st
   );
 }
 
-function Signup({ onBack, onSuccess }: { onBack: () => void; onSuccess: (name: string) => void }) {
+function Signup({ onBack, onSuccess }: { onBack: () => void; onSuccess: (user: User) => void }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -154,7 +193,7 @@ function Signup({ onBack, onSuccess }: { onBack: () => void; onSuccess: (name: s
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("http://localhost:3001/api/auth/signup", {
+      const res = await fetch(`${API_BASE}/auth/signup`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, email, password })
@@ -163,7 +202,7 @@ function Signup({ onBack, onSuccess }: { onBack: () => void; onSuccess: (name: s
       if (data.token) {
         localStorage.setItem("token", data.token);
         localStorage.setItem("user", JSON.stringify(data.user));
-        onSuccess(data.user.name);
+        onSuccess(data.user as User);
       } else {
         setError(data.error || "Signup failed");
       }

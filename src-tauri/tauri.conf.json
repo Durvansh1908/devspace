@@ -13,10 +13,10 @@
     "windows": [
       {
         "title": "devspace",
-        "width": 1280,
-        "height": 800,
-        "minWidth": 1024,
-        "minHeight": 600,
+        "width": 1200,
+        "height": 700,
+        "minWidth": 900,
+        "minHeight": 560,
         "resizable": true,
         "fullscreen": false
       }

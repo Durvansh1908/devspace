@@ -1,6 +1,8 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 
+const getJwtSecret = () => process.env.JWT_SECRET || "devspace_secret";
+
 export interface AuthRequest extends Request {
   user?: {
     id: string;
@@ -18,7 +20,7 @@ export const authenticateToken = (req: AuthRequest, res: Response, next: NextFun
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || "devspace_secret") as any;
+    const decoded = jwt.verify(token, getJwtSecret()) as any;
     req.user = decoded;
     next();
   } catch (err) {
@@ -32,7 +34,7 @@ export const optionalAuth = (req: AuthRequest, res: Response, next: NextFunction
 
   if (token) {
     try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || "devspace_secret") as any;
+      const decoded = jwt.verify(token, getJwtSecret()) as any;
       req.user = decoded;
     } catch (err) {
       // Token invalid, continue as anonymous

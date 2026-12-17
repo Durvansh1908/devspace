@@ -11,7 +11,11 @@ export interface User {
 }
 
 export interface ProjectMember {
-  userId: string;
+  id: string;
+  userId?: string;
+  email?: string;
+  name: string;
+  domain: string | null;
   role: "owner" | "editor" | "viewer";
   user?: User;
 }
