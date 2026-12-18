@@ -51,7 +51,28 @@ io.use((socket, next) => {
 });
 
 app.use(cors({ origin: allowedOrigins, credentials: true }));
-app.use(express.json());
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  next();
+});
+const authAttempts = new Map<string, { count: number; resetAt: number }>();
+app.use("/api/auth", (req, res, next) => {
+  const ip = req.ip || "unknown";
+  const now = Date.now();
+  const entry = authAttempts.get(ip);
+  if (!entry || now > entry.resetAt) {
+    authAttempts.set(ip, { count: 1, resetAt: now + 60_000 });
+    return next();
+  }
+  if (entry.count >= 30) {
+    return res.status(429).json({ error: "Too many auth requests. Please wait a minute." });
+  }
+  entry.count += 1;
+  next();
+});
+app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true }));
 
 app.use("/api/auth", authRoutes);

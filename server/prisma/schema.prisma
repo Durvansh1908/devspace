@@ -69,3 +69,17 @@ model SharedWorkspaceFile {
 
   @@unique([projectId, domain, path])
 }
+
+model Task {
+  id        String   @id @default(cuid())
+  projectId String
+  title     String
+  status    String   @default("todo")
+  domain    String?
+  assignee  String?
+  createdBy String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([projectId])
+}

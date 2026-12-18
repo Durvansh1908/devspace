@@ -2,12 +2,13 @@ import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { LogoIcon, LogoFull } from "./Logo";
 import ChillZone from "./components/ChillZone";
 import MeetingRoom from "./components/MeetingRoom";
+import TasksAnalytics from "./components/TasksAnalytics";
 import { api } from "./api/client";
 
 const CodeEditor = lazy(() => import("./CodeEditor"));
 
 type Domain = "Frontend" | "Backend" | "Database" | "DevOps" | "UI/UX";
-type ActiveView = "home" | "projects" | "team" | "chill" | "settings";
+type ActiveView = "home" | "projects" | "team" | "tasks" | "chill" | "settings";
 
 interface Member {
   id: string;
@@ -55,7 +56,18 @@ export default function Dashboard({ userName, userId, userEmail, onLogout }: {
         setProjects(normalized);
         setActiveProject(normalized[0] ?? null);
 
-        const inviteToken = new URLSearchParams(window.location.search).get("invite");
+        const params = new URLSearchParams(window.location.search);
+        const meetingRoomId = params.get("meeting");
+        if (meetingRoomId) {
+          const targetProject = normalized.find((p) => p.id === meetingRoomId) ?? normalized[0] ?? null;
+          if (targetProject) {
+            setActiveProject(targetProject);
+            setShowMeeting(true);
+            window.history.replaceState({}, "", window.location.pathname);
+          }
+        }
+
+        const inviteToken = params.get("invite");
         if (inviteToken) {
           const accepted = await api.acceptInvitation(inviteToken);
           if (cancelled) return;
@@ -154,6 +166,7 @@ export default function Dashboard({ userName, userId, userEmail, onLogout }: {
             <button className={`channel-item ${activeView === "home" ? "active" : ""}`} onClick={() => setActiveView("home")}>🏠 Overview</button>
             <button className={`channel-item ${activeView === "projects" ? "active" : ""}`} onClick={() => setActiveView("projects")}>📁 Projects</button>
             <button className={`channel-item ${activeView === "team" ? "active" : ""}`} onClick={() => setActiveView("team")}>👥 Team</button>
+            <button className={`channel-item ${activeView === "tasks" ? "active" : ""}`} onClick={() => setActiveView("tasks")}>📋 Tasks &amp; Analytics</button>
           </div>
           <div className="channel-section">
             <p className="channel-label">DOMAINS</p>
@@ -231,6 +244,9 @@ export default function Dashboard({ userName, userId, userEmail, onLogout }: {
             ))}
             {copyMessage && <p>{copyMessage}</p>}
           </div>
+        )}
+        {!creating && activeView === "tasks" && activeProject && (
+          <TasksAnalytics projectId={activeProject.id} />
         )}
         {!creating && activeView === "home" && (
           <HomeView

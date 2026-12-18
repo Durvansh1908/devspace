@@ -14,17 +14,25 @@ router.post("/analyze", authenticateToken, async (req: AuthRequest, res: Respons
   if (typeof code === "string" && code.length > 50_000)
     return res.status(413).json({ error: "Code context is too large (maximum 50,000 characters)" });
 
+  const ollamaApiKey = process.env.OLLAMA_API_KEY;
+  const openAiKey = process.env.OPENAI_API_KEY;
   const key = process.env.OPENROUTER_API_KEY || process.env.ANTHROPIC_API_KEY;
   const ollamaUrl = (process.env.OLLAMA_URL || "http://localhost:11434").replace(/\/+$/, "");
   const ollamaModel = process.env.OLLAMA_MODEL || "qwen2.5-coder:7b";
-  const useOllama = Boolean(process.env.OLLAMA_MODEL) || !key;
+  const useOllamaCloud = Boolean(ollamaApiKey);
+  const useOpenAI = !useOllamaCloud && Boolean(openAiKey) && !process.env.OLLAMA_MODEL;
+  const useOllama = !useOllamaCloud && !useOpenAI && (Boolean(process.env.OLLAMA_MODEL) || !key);
 
-  const useOpenRouter = !useOllama && (Boolean(process.env.OPENROUTER_API_KEY) || Boolean(key?.startsWith("sk-or-")));
-  const model = useOllama
-    ? ollamaModel
-    : useOpenRouter
-      ? process.env.OPENROUTER_MODEL || "anthropic/claude-sonnet-4.5"
-      : process.env.ANTHROPIC_MODEL || "claude-sonnet-4-5";
+  const useOpenRouter = !useOllamaCloud && !useOpenAI && !useOllama && (Boolean(process.env.OPENROUTER_API_KEY) || Boolean(key?.startsWith("sk-or-")));
+  const model = useOllamaCloud
+    ? process.env.OLLAMA_CLOUD_MODEL || "deepseek-v4.1-flash"
+    : useOpenAI
+      ? process.env.OPENAI_MODEL || "gpt-4o-mini"
+      : useOllama
+        ? ollamaModel
+        : useOpenRouter
+          ? process.env.OPENROUTER_MODEL || "anthropic/claude-sonnet-4.5"
+          : process.env.ANTHROPIC_MODEL || "claude-sonnet-4-5";
 
   let system = `You are an expert ${typeof domain === "string" ? domain : "software"} developer assistant inside DevSpace IDE. Be concise, specific, and actionable.`;
   let userPrompt = "";
@@ -57,7 +65,50 @@ router.post("/analyze", authenticateToken, async (req: AuthRequest, res: Respons
 
   try {
     let text: string;
-    if (useOllama) {
+    if (useOllamaCloud) {
+      const response = await fetch("https://ollama.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${ollamaApiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: system },
+            ...(type === "chat" ? messages : [{ role: "user" as const, content: userPrompt }]),
+          ],
+        }),
+      });
+      if (!response.ok) {
+        console.error("Ollama Cloud request failed:", response.status, await response.text());
+        return res.status(502).json({ error: "Ollama Cloud request failed. Check your OLLAMA_API_KEY." });
+      }
+      const result = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+      text = result.choices?.[0]?.message?.content ?? "";
+    } else if (useOpenAI) {
+      const response = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${openAiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 1500,
+          messages: [
+            { role: "system", content: system },
+            ...(type === "chat" ? messages : [{ role: "user" as const, content: userPrompt }]),
+          ],
+        }),
+      });
+      if (!response.ok) {
+        console.error("OpenAI request failed:", response.status, await response.text());
+        return res.status(502).json({ error: "OpenAI request failed. Check your OPENAI_API_KEY and billing/credits." });
+      }
+      const result = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+      text = result.choices?.[0]?.message?.content ?? "";
+    } else if (useOllama) {
       const response = await fetch(`${ollamaUrl}/api/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

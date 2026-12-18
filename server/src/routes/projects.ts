@@ -297,4 +297,133 @@ router.delete("/:id", async (req: AuthRequest, res: Response) => {
   }
 });
 
+router.patch("/:id/members/:memberId/domain", async (req: AuthRequest, res: Response) => {
+  const domain = typeof req.body.domain === "string" && DOMAINS.has(req.body.domain) ? req.body.domain : null;
+  if (!domain) return res.status(400).json({ error: "Valid domain required" });
+  try {
+    const project = await prisma.project.findFirst({
+      where: { id: String(req.params.id), ownerId: req.user!.id },
+      include: { members: true },
+    });
+    if (!project) return res.status(404).json({ error: "Project not found or you are not its owner" });
+
+    await prisma.projectMember.update({
+      where: { id: String(req.params.memberId) },
+      data: { domain },
+    });
+    const updated = await prisma.project.findUnique({
+      where: { id: project.id },
+      include: { members: true },
+    });
+    res.json(serializeProject(updated));
+  } catch (error) {
+    console.error("Update member domain failed:", error);
+    res.status(400).json({ error: "Failed to update member domain" });
+  }
+});
+
+router.get("/:id/analytics", async (req: AuthRequest, res: Response) => {
+  try {
+    const project = await getAccessibleProject(String(req.params.id), req.user!.id);
+    if (!project) return res.status(404).json({ error: "Project not found" });
+
+    const [pendingInvitations, sharedFiles] = await Promise.all([
+      prisma.projectInvitation.count({ where: { projectId: project.id, acceptedAt: null } }),
+      prisma.sharedWorkspaceFile.findMany({
+        where: { projectId: project.id },
+        select: { domain: true, updatedAt: true },
+      }),
+    ]);
+
+    const domainBreakdown: Record<string, number> = {};
+    for (const member of project.members) {
+      const key = member.domain || "Unassigned";
+      domainBreakdown[key] = (domainBreakdown[key] || 0) + 1;
+    }
+
+    res.json({
+      projectId: project.id,
+      memberCount: project.members.length,
+      pendingInvitations,
+      sharedFilesCount: sharedFiles.length,
+      domainBreakdown,
+      lastUpdated: sharedFiles.reduce<Date | null>(
+        (latest, f) => (!latest || f.updatedAt > latest ? f.updatedAt : latest),
+        null,
+      ),
+    });
+  } catch (error) {
+    console.error("Fetch analytics failed:", error);
+    res.status(500).json({ error: "Failed to fetch project analytics" });
+  }
+});
+
+router.get("/:id/tasks", async (req: AuthRequest, res: Response) => {
+  try {
+    const project = await getAccessibleProject(String(req.params.id), req.user!.id);
+    if (!project) return res.status(404).json({ error: "Project not found" });
+    const tasks = await prisma.task.findMany({
+      where: { projectId: project.id },
+      orderBy: { createdAt: "desc" },
+    });
+    res.json(tasks);
+  } catch (error) {
+    console.error("Fetch tasks failed:", error);
+    res.status(500).json({ error: "Failed to fetch tasks" });
+  }
+});
+
+router.post("/:id/tasks", async (req: AuthRequest, res: Response) => {
+  const title = typeof req.body.title === "string" ? req.body.title.trim() : "";
+  if (!title) return res.status(400).json({ error: "Task title required" });
+  try {
+    const project = await getAccessibleProject(String(req.params.id), req.user!.id);
+    if (!project) return res.status(404).json({ error: "Project not found" });
+    const task = await prisma.task.create({
+      data: {
+        projectId: project.id,
+        title,
+        status: ["todo", "in_progress", "done"].includes(req.body.status) ? req.body.status : "todo",
+        domain: typeof req.body.domain === "string" && DOMAINS.has(req.body.domain) ? req.body.domain : null,
+        assignee: typeof req.body.assignee === "string" ? req.body.assignee.trim() || null : null,
+        createdBy: req.user!.name,
+      },
+    });
+    res.status(201).json(task);
+  } catch (error) {
+    console.error("Create task failed:", error);
+    res.status(500).json({ error: "Failed to create task" });
+  }
+});
+
+router.patch("/:id/tasks/:taskId", async (req: AuthRequest, res: Response) => {
+  try {
+    const project = await getAccessibleProject(String(req.params.id), req.user!.id);
+    if (!project) return res.status(404).json({ error: "Project not found" });
+    const data: { status?: string; title?: string } = {};
+    if (["todo", "in_progress", "done"].includes(req.body.status)) data.status = req.body.status;
+    if (typeof req.body.title === "string" && req.body.title.trim()) data.title = req.body.title.trim();
+    const task = await prisma.task.update({
+      where: { id: String(req.params.taskId) },
+      data,
+    });
+    res.json(task);
+  } catch (error) {
+    console.error("Update task failed:", error);
+    res.status(400).json({ error: "Failed to update task" });
+  }
+});
+
+router.delete("/:id/tasks/:taskId", async (req: AuthRequest, res: Response) => {
+  try {
+    const project = await getAccessibleProject(String(req.params.id), req.user!.id);
+    if (!project) return res.status(404).json({ error: "Project not found" });
+    await prisma.task.delete({ where: { id: String(req.params.taskId) } });
+    res.json({ message: "Task deleted" });
+  } catch (error) {
+    console.error("Delete task failed:", error);
+    res.status(400).json({ error: "Failed to delete task" });
+  }
+});
+
 export default router;

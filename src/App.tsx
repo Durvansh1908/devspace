@@ -1,12 +1,10 @@
-import { useState, useEffect, Suspense, lazy } from "react";
+import { useState, useEffect } from "react";
 import "./App.css";
 import ParticleBackground from "./ParticleBackground";
 import { LogoFull } from "./Logo";
 import Dashboard from "./Dashboard";
 import type { User } from "./types/shared";
 import { api } from "./api/client";
-
-const Spline = lazy(() => import("@splinetool/react-spline"));
 
 type Screen = "landing" | "login" | "signup" | "dashboard";
 
@@ -145,11 +143,13 @@ function Login({ onBack, onSuccess }: { onBack: () => void; onSuccess: (user: Us
     <div className="auth-screen">
       <button className="back-btn" onClick={onBack}>← Back</button>
       <div className="auth-screen-inner">
-        <div className="spline-side">
-          <div className="spline-overlay" />
-          <Suspense fallback={<div className="spline-loading">Loading 3D...</div>}>
-            <Spline scene="https://prod.spline.design/NTDjDVUj-ktUEizj/scene.splinecode" />
-          </Suspense>
+        <div className="spline-side" style={{ display: "flex", alignItems: "center", justifyContent: "center", background: "radial-gradient(circle at center, rgba(108,99,255,0.22), #06060f 75%)" }}>
+          <div style={{ textAlign: "center", padding: "32px", maxWidth: "360px" }}>
+            <LogoFull />
+            <p style={{ color: "#9ca3af", marginTop: "16px", fontSize: "14px", lineHeight: 1.6 }}>
+              Code, call, and ship together in one unified workspace.
+            </p>
+          </div>
         </div>
         <div className="auth-box">
           <div className="auth-logo"><LogoFull size={28} /></div>
@@ -217,11 +217,13 @@ function Signup({ onBack, onSuccess }: { onBack: () => void; onSuccess: (user: U
     <div className="auth-screen">
       <button className="back-btn" onClick={onBack}>← Back</button>
       <div className="auth-screen-inner">
-        <div className="spline-side">
-          <div className="spline-overlay" />
-          <Suspense fallback={<div className="spline-loading">Loading 3D...</div>}>
-            <Spline scene="https://prod.spline.design/NTDjDVUj-ktUEizj/scene.splinecode" />
-          </Suspense>
+        <div className="spline-side" style={{ display: "flex", alignItems: "center", justifyContent: "center", background: "radial-gradient(circle at center, rgba(108,99,255,0.22), #06060f 75%)" }}>
+          <div style={{ textAlign: "center", padding: "32px", maxWidth: "360px" }}>
+            <LogoFull />
+            <p style={{ color: "#9ca3af", marginTop: "16px", fontSize: "14px", lineHeight: 1.6 }}>
+              Code, call, and ship together in one unified workspace.
+            </p>
+          </div>
         </div>
         <div className="auth-box">
           <div className="auth-logo"><LogoFull size={28} /></div>

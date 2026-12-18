@@ -89,6 +89,47 @@ class ApiClient {
   deleteProject(id: string) {
     return this.request<ApiResponse>("DELETE", `/projects/${encodeURIComponent(id)}`);
   }
+
+  getAnalytics(projectId: string) {
+    return this.request<{
+      projectId: string;
+      memberCount: number;
+      pendingInvitations: number;
+      sharedFilesCount: number;
+      domainBreakdown: Record<string, number>;
+      lastUpdated: string | null;
+    }>("GET", `/projects/${encodeURIComponent(projectId)}/analytics`);
+  }
+
+  getTasks(projectId: string) {
+    return this.request<Array<{ id: string; title: string; status: string; domain?: string | null; createdBy: string }>>(
+      "GET",
+      `/projects/${encodeURIComponent(projectId)}/tasks`,
+    );
+  }
+
+  createTask(projectId: string, title: string, domain?: string) {
+    return this.request<{ id: string; title: string; status: string; domain?: string | null; createdBy: string }>(
+      "POST",
+      `/projects/${encodeURIComponent(projectId)}/tasks`,
+      { title, domain },
+    );
+  }
+
+  updateTask(projectId: string, taskId: string, status: string) {
+    return this.request<{ id: string; title: string; status: string }>(
+      "PATCH",
+      `/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}`,
+      { status },
+    );
+  }
+
+  deleteTask(projectId: string, taskId: string) {
+    return this.request<ApiResponse>(
+      "DELETE",
+      `/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}`,
+    );
+  }
 }
 
 export const api = new ApiClient();
