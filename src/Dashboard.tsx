@@ -3,12 +3,13 @@ import { LogoIcon, LogoFull } from "./Logo";
 import ChillZone from "./components/ChillZone";
 import MeetingRoom from "./components/MeetingRoom";
 import TasksAnalytics from "./components/TasksAnalytics";
+import ProjectChat from "./components/ProjectChat";
 import { api } from "./api/client";
 
 const CodeEditor = lazy(() => import("./CodeEditor"));
 
 type Domain = "Frontend" | "Backend" | "Database" | "DevOps" | "UI/UX";
-type ActiveView = "home" | "projects" | "team" | "tasks" | "chill" | "settings";
+type ActiveView = "home" | "projects" | "team" | "tasks" | "chat" | "chill" | "settings";
 
 interface Member {
   id: string;
@@ -167,6 +168,7 @@ export default function Dashboard({ userName, userId, userEmail, onLogout }: {
             <button className={`channel-item ${activeView === "projects" ? "active" : ""}`} onClick={() => setActiveView("projects")}>📁 Projects</button>
             <button className={`channel-item ${activeView === "team" ? "active" : ""}`} onClick={() => setActiveView("team")}>👥 Team</button>
             <button className={`channel-item ${activeView === "tasks" ? "active" : ""}`} onClick={() => setActiveView("tasks")}>📋 Tasks &amp; Analytics</button>
+            <button className={`channel-item ${activeView === "chat" ? "active" : ""}`} onClick={() => setActiveView("chat")}>💬 Team Chat</button>
           </div>
           <div className="channel-section">
             <p className="channel-label">DOMAINS</p>
@@ -247,6 +249,9 @@ export default function Dashboard({ userName, userId, userEmail, onLogout }: {
         )}
         {!creating && activeView === "tasks" && activeProject && (
           <TasksAnalytics projectId={activeProject.id} />
+        )}
+        {!creating && activeView === "chat" && activeProject && (
+          <ProjectChat projectId={activeProject.id} />
         )}
         {!creating && activeView === "home" && (
           <HomeView

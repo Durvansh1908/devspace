@@ -130,6 +130,36 @@ class ApiClient {
       `/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}`,
     );
   }
+
+  getMessages(projectId: string) {
+    return this.request<Array<{ id: string; sender: string; text: string; createdAt: string }>>(
+      "GET",
+      `/projects/${encodeURIComponent(projectId)}/messages`,
+    );
+  }
+
+  sendMessage(projectId: string, text: string) {
+    return this.request<{ id: string; sender: string; text: string; createdAt: string }>(
+      "POST",
+      `/projects/${encodeURIComponent(projectId)}/messages`,
+      { text },
+    );
+  }
+
+  updateMemberRole(projectId: string, memberId: string, role: "owner" | "editor" | "viewer") {
+    return this.request<Project>(
+      "PATCH",
+      `/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(memberId)}/role`,
+      { role },
+    );
+  }
+
+  removeMember(projectId: string, memberId: string) {
+    return this.request<Project>(
+      "DELETE",
+      `/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(memberId)}`,
+    );
+  }
 }
 
 export const api = new ApiClient();

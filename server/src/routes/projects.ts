@@ -426,4 +426,76 @@ router.delete("/:id/tasks/:taskId", async (req: AuthRequest, res: Response) => {
   }
 });
 
+router.get("/:id/messages", async (req: AuthRequest, res: Response) => {
+  try {
+    const project = await getAccessibleProject(String(req.params.id), req.user!.id);
+    if (!project) return res.status(404).json({ error: "Project not found" });
+    const messages = await prisma.projectMessage.findMany({
+      where: { projectId: project.id },
+      orderBy: { createdAt: "asc" },
+      take: 100,
+    });
+    res.json(messages);
+  } catch (error) {
+    console.error("Fetch messages failed:", error);
+    res.status(500).json({ error: "Failed to fetch messages" });
+  }
+});
+
+router.post("/:id/messages", async (req: AuthRequest, res: Response) => {
+  const text = typeof req.body.text === "string" ? req.body.text.trim().slice(0, 2000) : "";
+  if (!text) return res.status(400).json({ error: "Message text required" });
+  try {
+    const project = await getAccessibleProject(String(req.params.id), req.user!.id);
+    if (!project) return res.status(404).json({ error: "Project not found" });
+    const message = await prisma.projectMessage.create({
+      data: {
+        projectId: project.id,
+        sender: req.user!.name,
+        userId: req.user!.id,
+        text,
+      },
+    });
+    res.status(201).json(message);
+  } catch (error) {
+    console.error("Send message failed:", error);
+    res.status(500).json({ error: "Failed to send message" });
+  }
+});
+
+router.patch("/:id/members/:memberId/role", async (req: AuthRequest, res: Response) => {
+  const role = ["owner", "editor", "viewer"].includes(req.body.role) ? req.body.role : null;
+  if (!role) return res.status(400).json({ error: "Valid role required" });
+  try {
+    const project = await prisma.project.findFirst({
+      where: { id: String(req.params.id), ownerId: req.user!.id },
+    });
+    if (!project) return res.status(404).json({ error: "Project not found or you are not its owner" });
+    await prisma.projectMember.update({
+      where: { id: String(req.params.memberId) },
+      data: { role },
+    });
+    const updated = await prisma.project.findUnique({ where: { id: project.id }, include: { members: true } });
+    res.json(serializeProject(updated));
+  } catch (error) {
+    console.error("Update member role failed:", error);
+    res.status(400).json({ error: "Failed to update member role" });
+  }
+});
+
+router.delete("/:id/members/:memberId", async (req: AuthRequest, res: Response) => {
+  try {
+    const project = await prisma.project.findFirst({
+      where: { id: String(req.params.id), ownerId: req.user!.id },
+    });
+    if (!project) return res.status(404).json({ error: "Project not found or you are not its owner" });
+    await prisma.projectMember.delete({ where: { id: String(req.params.memberId) } });
+    const updated = await prisma.project.findUnique({ where: { id: project.id }, include: { members: true } });
+    res.json(serializeProject(updated));
+  } catch (error) {
+    console.error("Remove member failed:", error);
+    res.status(400).json({ error: "Failed to remove member" });
+  }
+});
+
 export default router;

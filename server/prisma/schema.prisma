@@ -83,3 +83,14 @@ model Task {
 
   @@index([projectId])
 }
+
+model ProjectMessage {
+  id        String   @id @default(cuid())
+  projectId String
+  sender    String
+  userId    String
+  text      String
+  createdAt DateTime @default(now())
+
+  @@index([projectId])
+}

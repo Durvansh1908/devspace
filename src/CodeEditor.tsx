@@ -77,6 +77,7 @@ export default function CodeEditor({
   const [isTauri, setIsTauri] = useState(false);
   const [showExplorer, setShowExplorer] = useState(true);
   const [showTerminal, setShowTerminal] = useState(true);
+  const [showPreview, setShowPreview] = useState(false);
   const [cursorPos, setCursorPos] = useState({ lineNumber: 1, column: 1 });
   const [collaborationError, setCollaborationError] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -422,6 +423,23 @@ export default function CodeEditor({
           >
             ⌨️
           </button>
+          <button
+            type="button"
+            onClick={() => setShowPreview((v) => !v)}
+            title="Live Web Preview"
+            style={{
+              width: "36px",
+              height: "36px",
+              borderRadius: "6px",
+              border: "none",
+              background: showPreview ? "rgba(255,255,255,0.1)" : "transparent",
+              color: showPreview ? "#ffffff" : "#858585",
+              cursor: "pointer",
+              fontSize: "16px",
+            }}
+          >
+            👁️
+          </button>
           {isTauri && projectRoot && (
             <button
               type="button"
@@ -492,8 +510,9 @@ export default function CodeEditor({
         )}
 
         <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
-          <div style={{ flex: 1, minHeight: 0 }}>
-            <Editor
+          <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <Editor
               height="100%"
               language={detectedLanguage}
               value={code}
@@ -539,6 +558,21 @@ export default function CodeEditor({
                 bracketPairColorization: { enabled: true },
               }}
             />
+            </div>
+            {showPreview && (
+              <div style={{ width: "42%", borderLeft: "1px solid #3c3c3c", background: "#ffffff", display: "flex", flexDirection: "column" }}>
+                <div style={{ height: "28px", background: "#252526", color: "#cccccc", fontSize: "11px", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 10px", borderBottom: "1px solid #3c3c3c" }}>
+                  <span>LIVE PREVIEW</span>
+                  <button type="button" onClick={() => setShowPreview(false)} style={{ background: "none", border: "none", color: "#9ca3af", cursor: "pointer" }}>✕</button>
+                </div>
+                <iframe
+                  title="DevSpace Live Preview"
+                  sandbox="allow-scripts"
+                  srcDoc={detectedLanguage === "css" ? `<style>${code}</style><div style="padding:20px;font-family:sans-serif"><h1>CSS Preview</h1><p>Edit CSS to see live styles.</p></div>` : code}
+                  style={{ flex: 1, border: "none", width: "100%", background: "#ffffff" }}
+                />
+              </div>
+            )}
           </div>
 
           {showTerminal && (
