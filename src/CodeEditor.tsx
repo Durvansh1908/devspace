@@ -1,5 +1,8 @@
 // src/CodeEditor.tsx
-import Editor, { OnMount } from "@monaco-editor/react";
+import Editor, { OnMount, loader } from "@monaco-editor/react";
+import * as monaco from "monaco-editor";
+
+loader.config({ monaco });
 import { useState, useRef, useEffect, useCallback } from "react";
 import AIAssistant from "./AIAssistant";
 import FileExplorer from "./components/FileExplorer";
@@ -78,6 +81,7 @@ export default function CodeEditor({
   const [showExplorer, setShowExplorer] = useState(true);
   const [showTerminal, setShowTerminal] = useState(true);
   const [showPreview, setShowPreview] = useState(false);
+  const [showAI, setShowAI] = useState(true);
   const [cursorPos, setCursorPos] = useState({ lineNumber: 1, column: 1 });
   const [collaborationError, setCollaborationError] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -335,7 +339,11 @@ export default function CodeEditor({
   const collabList = Object.values(collaborators);
 
   return (
-    <div className="editor-container" data-editor-theme={resolvedTheme}>
+    <div
+      className="editor-container"
+      data-editor-theme={resolvedTheme}
+      style={{ display: "flex", flexDirection: "column", height: "100vh", overflow: "hidden" }}
+    >
       <div className="editor-topbar">
         <div className="editor-topbar-left">
           <button className="editor-back-btn" onClick={onBack}>←</button>
@@ -439,6 +447,23 @@ export default function CodeEditor({
             }}
           >
             👁️
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAI((v) => !v)}
+            title="Toggle AI Chat Sidebar"
+            style={{
+              width: "36px",
+              height: "36px",
+              borderRadius: "6px",
+              border: "none",
+              background: showAI ? "rgba(255,255,255,0.1)" : "transparent",
+              color: showAI ? "#ffffff" : "#858585",
+              cursor: "pointer",
+              fontSize: "16px",
+            }}
+          >
+            ✨
           </button>
           {isTauri && projectRoot && (
             <button
@@ -591,6 +616,15 @@ export default function CodeEditor({
             </div>
           )}
         </div>
+
+        {showAI && (
+          <div style={{ width: "340px", borderLeft: "1px solid #2b2b2b", background: "#181818", display: "flex", flexDirection: "column", flexShrink: 0, overflow: "hidden" }}>
+            <AIAssistant
+              code={code} domain={domain} allDomainCode={allDomainCode}
+              onFixApplied={(fixed) => { setCode(fixed); setIsSaved(false); }}
+            />
+          </div>
+        )}
       </div>
 
       <div
