@@ -82,6 +82,8 @@ export default function CodeEditor({
   const [showTerminal, setShowTerminal] = useState(true);
   const [showPreview, setShowPreview] = useState(false);
   const [showAI, setShowAI] = useState(true);
+  const [showPalette, setShowPalette] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
   const [cursorPos, setCursorPos] = useState({ lineNumber: 1, column: 1 });
   const [collaborationError, setCollaborationError] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -108,6 +110,12 @@ export default function CodeEditor({
       } else if ((e.ctrlKey || e.metaKey) && e.key === "`") {
         e.preventDefault();
         setShowTerminal((prev) => !prev);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setShowPalette((prev) => !prev);
+        setPaletteQuery("");
+      } else if (e.key === "Escape") {
+        setShowPalette(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -327,7 +335,14 @@ export default function CodeEditor({
         setSaveError(err instanceof Error ? err.message : "Could not save this file");
       }
     } else {
-      setSaveError("Open DevSpace desktop to save project files to disk.");
+      socketRef.current?.emit("code-change", {
+        projectId,
+        code,
+        domain,
+        filePath: fileKeyRef.current,
+      });
+      setIsSaved(true);
+      setSaveError("");
     }
   };
 
@@ -357,6 +372,25 @@ export default function CodeEditor({
             <span className="tab-dot" />
             {activeFileName}
           </div>
+          <button
+            type="button"
+            onClick={() => { setPaletteQuery(""); setShowPalette(true); }}
+            title="Command Palette (Ctrl+Shift+P)"
+            style={{
+              marginLeft: "12px",
+              padding: "4px 14px",
+              borderRadius: "6px",
+              border: "1px solid #3c3c3c",
+              background: "#252526",
+              color: "#9ca3af",
+              fontSize: "12px",
+              cursor: "pointer",
+              minWidth: "200px",
+              textAlign: "left",
+            }}
+          >
+            🔍 Search or run command (Ctrl+Shift+P)
+          </button>
         </div>
         <div className="editor-topbar-right">
           <ThemeToggle />
@@ -677,6 +711,85 @@ export default function CodeEditor({
           <span>{isTauri ? "Desktop OS" : "Browser"}</span>
         </div>
       </div>
+      {showPalette && (
+        <div
+          onClick={() => setShowPalette(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.45)",
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "flex-start",
+            paddingTop: "64px",
+            zIndex: 100,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "480px",
+              background: "#252526",
+              border: "1px solid #3c3c3c",
+              borderRadius: "8px",
+              boxShadow: "0 16px 40px rgba(0,0,0,0.6)",
+              overflow: "hidden",
+            }}
+          >
+            <input
+              autoFocus
+              value={paletteQuery}
+              onChange={(e) => setPaletteQuery(e.target.value)}
+              placeholder="> Type a command..."
+              style={{
+                width: "100%",
+                padding: "10px 14px",
+                background: "#3c3c3c",
+                border: "none",
+                borderBottom: "1px solid #4b4b4b",
+                color: "#ffffff",
+                fontSize: "13px",
+                outline: "none",
+              }}
+            />
+            <div style={{ maxHeight: "260px", overflowY: "auto" }}>
+              {[
+                { label: "View: Toggle Explorer (Ctrl+B)", action: () => setShowExplorer((v) => !v) },
+                { label: "View: Toggle Terminal (Ctrl+`)", action: () => setShowTerminal((v) => !v) },
+                { label: "View: Toggle Live Web Preview", action: () => setShowPreview((v) => !v) },
+                { label: "View: Toggle AI Chat Sidebar", action: () => setShowAI((v) => !v) },
+                { label: "File: Save Active File", action: () => handleSave() },
+                ...(isTauri && projectRoot
+                  ? [{ label: "OS: Open Project Folder in Explorer", action: () => openPath(projectRoot).catch(() => {}) }]
+                  : []),
+              ]
+                .filter((cmd) => cmd.label.toLowerCase().includes(paletteQuery.toLowerCase()))
+                .map((cmd) => (
+                  <button
+                    key={cmd.label}
+                    type="button"
+                    onClick={() => {
+                      cmd.action();
+                      setShowPalette(false);
+                    }}
+                    style={{
+                      width: "100%",
+                      textAlign: "left",
+                      padding: "8px 14px",
+                      background: "transparent",
+                      border: "none",
+                      color: "#cccccc",
+                      fontSize: "13px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {cmd.label}
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
