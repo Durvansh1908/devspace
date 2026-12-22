@@ -3,13 +3,13 @@ import jwt from "jsonwebtoken";
 
 const getJwtSecret = () => process.env.JWT_SECRET || "devspace_secret";
 
-export interface AuthRequest extends Request {
+export type AuthRequest = Request & {
   user?: {
     id: string;
     email: string;
     name: string;
   };
-}
+};
 
 export const authenticateToken = (req: AuthRequest, res: Response, next: NextFunction) => {
   const authHeader = req.headers["authorization"];
